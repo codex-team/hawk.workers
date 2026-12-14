@@ -84,8 +84,6 @@ export default class JavascriptEventWorker extends EventWorker {
    */
   public async handle(event: JavaScriptEventWorkerTask): Promise<void> {
     if (event.payload.release && event.payload.backtrace) {
-      this.logger.info('beautifyBacktrace called');
-
       try {
         event.payload.backtrace = await this.beautifyBacktrace({
           projectId: event.projectId,
@@ -121,8 +119,6 @@ export default class JavascriptEventWorker extends EventWorker {
     const releaseRecord: SourceMapsRecord = await this.getReleaseRecord(projectId, release);
 
     if (!releaseRecord?.files?.length) {
-      this.logger.info('beautifyBacktrace: no releaseRecord found');
-
       return backtrace;
     }
 
@@ -170,8 +166,6 @@ export default class JavascriptEventWorker extends EventWorker {
      * Sometimes catcher can't extract file from the backtrace
      */
     if (!stackFrame.file) {
-      this.logger.info(`consumeBacktraceFrame: No stack frame file found`);
-
       return stackFrame;
     }
 
@@ -196,16 +190,12 @@ export default class JavascriptEventWorker extends EventWorker {
     });
 
     if (!mapForFrame) {
-      this.logger.info(`consumeBacktraceFrame: No map file found for the frame: ${JSON.stringify(stackFrame)}`);
-
       return stackFrame;
     }
 
     const consumer = (await this.getSourceMapConsumer(mapForFrame._id))?.consumer;
 
     if (!consumer) {
-      this.logger.info(`consumeBacktraceFrame: Can't load map content for ${JSON.stringify(mapForFrame)}`);
-
       return stackFrame;
     }
 
