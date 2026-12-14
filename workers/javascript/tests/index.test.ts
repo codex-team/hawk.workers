@@ -366,7 +366,7 @@ describe('JavaScript event worker', () => {
     await worker.finish();
   });
 
-  describe('source map file cache', () => {
+  describe('source map cache', () => {
     /**
      * Creates an event whose frames point to main.js at the passed columns
      *
@@ -385,25 +385,22 @@ describe('JavaScript event worker', () => {
     };
 
     /**
-     * Stores a release of the event project and returns id of its main.js map file
+     * Stores a release of the event project
      *
      * @param event - event to create a release for
      */
-    const insertRelease = async (event: JavaScriptEventWorkerTask): Promise<ObjectId> => {
-      const release = createReleaseMock({
+    const insertRelease = async (event: JavaScriptEventWorkerTask): Promise<void> => {
+      await db.collection('releases').insertOne(createReleaseMock({
         projectId: event.projectId,
         release: event.payload.release,
-      });
-
-      await db.collection('releases').insertOne(release);
-
-      return release.files[0]._id as ObjectId;
+      }));
     };
 
-    it('should download a map file once for all frames of an event', async () => {
+    it('should download and parse a map file once for all frames of an event', async () => {
       const worker = new JavascriptEventWorker();
       const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
         .mockResolvedValue(Buffer.from(sourceMapFileContent));
+      const parseSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'consumeSourceMap');
 
       jest.spyOn(worker, 'addTask');
       await worker.start();
@@ -414,6 +411,7 @@ describe('JavaScript event worker', () => {
       await worker.handle(workerEvent);
 
       expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
       expect(worker.addTask).toHaveBeenCalledWith(
         WorkerNames.GROUPER,
         expect.objectContaining({
@@ -429,10 +427,11 @@ describe('JavaScript event worker', () => {
       await worker.finish();
     });
 
-    it('should reuse a cached map file for events with different backtraces', async () => {
+    it('should reuse a parsed map file for events with different backtraces', async () => {
       const worker = new JavascriptEventWorker();
       const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
         .mockResolvedValue(Buffer.from(sourceMapFileContent));
+      const parseSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'consumeSourceMap');
 
       await worker.start();
 
@@ -447,43 +446,11 @@ describe('JavaScript event worker', () => {
       await worker.handle(secondEvent);
 
       expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
       await worker.finish();
     });
 
-    it('should evict least recently used map files above the size limit', async () => {
-      const worker = new JavascriptEventWorker();
-      const content = Buffer.from(sourceMapFileContent);
-      const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
-        .mockResolvedValue(content);
-
-      /**
-       * Room for one map file only
-       */
-      (worker as any).sourceMapCacheLimit = content.length;
-      await worker.start();
-
-      const firstEvent = createMainJsEvent([ 339 ]);
-      const secondEvent = createMainJsEvent([ 339 ]);
-      const firstMapId = await insertRelease(firstEvent);
-      const secondMapId = await insertRelease(secondEvent);
-
-      await worker.handle(firstEvent);
-      await worker.handle(secondEvent);
-      await worker.handle({
-        ...createMainJsEvent([ 340 ]),
-        projectId: firstEvent.projectId,
-      });
-
-      expect(loadSpy.mock.calls.map(([ mapId ]) => String(mapId))).toEqual([
-        String(firstMapId),
-        String(secondMapId),
-        String(firstMapId),
-      ]);
-      expect((worker as any).sourceMapCacheSize).toBe(content.length);
-      await worker.finish();
-    });
-
-    it('should not cache a failed download', async () => {
+    it('should not cache a failed map file download', async () => {
       const worker = new JavascriptEventWorker();
       const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
         .mockRejectedValueOnce(new Error('GridFS is unavailable'))

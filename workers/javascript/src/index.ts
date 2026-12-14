@@ -14,7 +14,6 @@ import { beautifyUserAgent, getFunctionContext } from './utils';
 import { Collection } from 'mongodb';
 /* eslint-disable-next-line no-unused-vars */
 import { memoize } from '../../../lib/memoize';
-import { positiveIntEnv } from '../../../lib/utils/positiveIntEnv';
 
 /**
  * eslint does not count decorators as a variable usage
@@ -23,19 +22,10 @@ import { positiveIntEnv } from '../../../lib/utils/positiveIntEnv';
 const MEMOIZATION_TTL = Number(process.env.MEMOIZATION_TTL ?? 0);
 
 /**
- * Default limit for the source map cache, megabytes
+ * Max number of parsed source maps kept in memory. A large map takes 30-45 MB of heap once parsed
  */
-const DEFAULT_SOURCE_MAP_CACHE_SIZE_MB = 128;
-
-/**
- * Bytes in one kilobyte
- */
-const BYTES_IN_KB = 1024;
-
-/**
- * Bytes in one megabyte
- */
-const BYTES_IN_MB = BYTES_IN_KB * BYTES_IN_KB;
+/* eslint-disable-next-line no-unused-vars */
+const SOURCE_MAP_CONSUMERS_CACHE_SIZE = 10;
 
 /**
  * Worker for handling Javascript events
@@ -60,26 +50,6 @@ export default class JavascriptEventWorker extends EventWorker {
    * Collection where source maps stored
    */
   private releasesDbCollectionName = 'releases';
-
-  /**
-   * Source map files by GridFS id, least recently used first
-   */
-  private sourceMapCache = new Map<string, Buffer>();
-
-  /**
-   * Total size of the cached source map files, bytes
-   */
-  private sourceMapCacheSize = 0;
-
-  /**
-   * Max total size of the cached source map files, bytes
-   */
-  private sourceMapCacheLimit = positiveIntEnv(process.env.SOURCE_MAP_CACHE_SIZE_MB, DEFAULT_SOURCE_MAP_CACHE_SIZE_MB) * BYTES_IN_MB;
-
-  /**
-   * Source map files being downloaded, so frames and events that need the same file share one download
-   */
-  private sourceMapDownloads = new Map<string, Promise<Buffer>>();
 
   /**
    * Start consuming messages
@@ -152,14 +122,13 @@ export default class JavascriptEventWorker extends EventWorker {
 
     this.logger.info(`beautifyBacktrace: release record found: ${JSON.stringify(releaseRecord)}`);
 
+    const result: BacktraceFrame[] = [];
+
     /**
-     * If we have a source map associated with passed release, override some values in backtrace with original line/file
+     * Frames are consumed one by one, so frames from the same bundle reuse the cached source map
      */
-    return Promise.all(backtrace.map(async (frame: BacktraceFrame, index: number) => {
-      /**
-       * Consume rbacktrace frame and catch errors (send them to hawk)
-       */
-      return await this.consumeBacktraceFrame(frame, releaseRecord)
+    for (const [index, frame] of backtrace.entries()) {
+      const consumedFrame = await this.consumeBacktraceFrame(frame, releaseRecord)
         .catch((error) => {
           this.logger.error('Error while consuming ' + error.stack);
 
@@ -175,7 +144,11 @@ export default class JavascriptEventWorker extends EventWorker {
 
           return backtrace[index];
         });
-    }));
+
+      result.push(consumedFrame);
+    }
+
+    return result;
   }
 
   /**
@@ -221,18 +194,13 @@ export default class JavascriptEventWorker extends EventWorker {
       return stackFrame;
     }
 
-    /**
-     * Load source map content from Grid fs
-     */
-    const mapContent = await this.getSourceMapFile(mapForFrame._id);
+    const consumer = await this.getSourceMapConsumer(mapForFrame._id);
 
-    if (!mapContent?.length) {
+    if (!consumer) {
       this.logger.info(`consumeBacktraceFrame: Can't load map content for ${JSON.stringify(mapForFrame)}`);
 
       return stackFrame;
     }
-
-    const consumer = this.consumeSourceMap(mapContent.toString());
 
     /**
      * Error's original position
@@ -300,66 +268,19 @@ export default class JavascriptEventWorker extends EventWorker {
   }
 
   /**
-   * Returns source map file from the cache or downloads it.
-   * GridFS files are never changed, so a cached file stays valid for its id.
+   * Downloads and parses source map file. GridFS files never change, so the result is cached by file id
    *
    * @param mapId - id of the map file in the bucket
    */
-  private getSourceMapFile(mapId: SourceMapDataExtended['_id']): Promise<Buffer> {
-    const key = mapId.toString();
-    const cached = this.sourceMapCache.get(key);
+  @memoize({ max: SOURCE_MAP_CONSUMERS_CACHE_SIZE, ttl: MEMOIZATION_TTL, strategy: 'concat', skipCache: [ undefined ] })
+  private async getSourceMapConsumer(mapId: SourceMapDataExtended['_id']): Promise<SourceMapConsumer | undefined> {
+    const mapContent = await this.loadSourceMapFile(mapId);
 
-    if (cached) {
-      /**
-       * Move the file to the end of the LRU order
-       */
-      this.sourceMapCache.delete(key);
-      this.sourceMapCache.set(key, cached);
-
-      return Promise.resolve(cached);
+    if (!mapContent?.length) {
+      return undefined;
     }
 
-    let download = this.sourceMapDownloads.get(key);
-
-    if (!download) {
-      download = this.loadSourceMapFile(mapId)
-        .then((content) => {
-          this.cacheSourceMapFile(key, content);
-
-          return content;
-        })
-        .finally(() => {
-          this.sourceMapDownloads.delete(key);
-        });
-
-      this.sourceMapDownloads.set(key, download);
-    }
-
-    return download;
-  }
-
-  /**
-   * Puts source map file to the cache and evicts least recently used files above the size limit
-   *
-   * @param key - id of the map file
-   * @param content - map file content
-   */
-  private cacheSourceMapFile(key: string, content: Buffer): void {
-    if (!content?.length || content.length > this.sourceMapCacheLimit) {
-      return;
-    }
-
-    this.sourceMapCache.set(key, content);
-    this.sourceMapCacheSize += content.length;
-
-    for (const [oldKey, oldContent] of this.sourceMapCache) {
-      if (this.sourceMapCacheSize <= this.sourceMapCacheLimit) {
-        break;
-      }
-
-      this.sourceMapCache.delete(oldKey);
-      this.sourceMapCacheSize -= oldContent.length;
-    }
+    return this.consumeSourceMap(mapContent.toString());
   }
 
   /**
