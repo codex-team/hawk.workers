@@ -6,6 +6,7 @@ import * as WorkerNames from '../../../lib/workerNames';
 import { ReleaseDBScheme } from '@hawk.so/types';
 import cloneDeep from 'lodash.clonedeep';
 import HawkCatcher from '@hawk.so/nodejs';
+import { MAX_BACKTRACE_FRAMES } from '../../grouper/src/data-filter';
 
 describe('JavaScript event worker', () => {
   let connection: MongoClient;
@@ -469,6 +470,110 @@ describe('JavaScript event worker', () => {
       });
 
       expect(loadSpy).toHaveBeenCalledTimes(2);
+      await worker.finish();
+    });
+
+    it('should download a map file once for concurrent events', async () => {
+      const worker = new JavascriptEventWorker();
+      const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
+        .mockResolvedValue(Buffer.from(sourceMapFileContent));
+
+      await worker.start();
+
+      const firstEvent = createMainJsEvent([ 339 ]);
+
+      await insertRelease(firstEvent);
+      await Promise.all([
+        worker.handle(firstEvent),
+        worker.handle({
+          ...createMainJsEvent([ 340 ]),
+          projectId: firstEvent.projectId,
+        }),
+      ]);
+
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      await worker.finish();
+    });
+
+    it('should cache an invalid map file', async () => {
+      const worker = new JavascriptEventWorker();
+      const loadSpy = jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
+        .mockResolvedValue(Buffer.from('{invalid'));
+
+      jest.spyOn(worker, 'addTask');
+      await worker.start();
+
+      const firstEvent = createMainJsEvent([ 339 ]);
+
+      await insertRelease(firstEvent);
+      await worker.handle(firstEvent);
+      await worker.handle({
+        ...createMainJsEvent([ 340 ]),
+        projectId: firstEvent.projectId,
+      });
+
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(worker.addTask).toHaveBeenLastCalledWith(
+        WorkerNames.GROUPER,
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            backtrace: [ expect.objectContaining({
+              file: 'file:///main.js',
+              column: 340,
+            }) ],
+          }),
+        })
+      );
+      await worker.finish();
+    });
+
+    it('should keep the backtrace when the release has no map files', async () => {
+      const worker = new JavascriptEventWorker();
+      const sendSpy = jest.spyOn(HawkCatcher, 'send').mockImplementation(() => undefined);
+
+      jest.spyOn(worker, 'addTask');
+      await worker.start();
+
+      const workerEvent = createMainJsEvent([ 339 ]);
+
+      await db.collection('releases').insertOne({
+        projectId: workerEvent.projectId,
+        release: workerEvent.payload.release,
+        commits: [],
+      });
+      await worker.handle(workerEvent);
+
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(worker.addTask).toHaveBeenCalledWith(
+        WorkerNames.GROUPER,
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            backtrace: [ expect.objectContaining({
+              file: 'file:///main.js',
+              column: 339,
+            }) ],
+          }),
+        })
+      );
+      await worker.finish();
+    });
+
+    it('should map only the frames that grouper keeps', async () => {
+      const worker = new JavascriptEventWorker();
+
+      jest.spyOn(JavascriptEventWorker.prototype as any, 'loadSourceMapFile')
+        .mockResolvedValue(Buffer.from(sourceMapFileContent));
+      jest.spyOn(worker, 'addTask');
+      await worker.start();
+
+      const workerEvent = createMainJsEvent(new Array(MAX_BACKTRACE_FRAMES + 5).fill(339));
+
+      await insertRelease(workerEvent);
+      await worker.handle(workerEvent);
+
+      const task = (worker.addTask as jest.Mock).mock.calls[0][1];
+
+      expect(task.payload.backtrace).toHaveLength(MAX_BACKTRACE_FRAMES);
       await worker.finish();
     });
   });
