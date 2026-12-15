@@ -1,6 +1,10 @@
 import '../../../env-test';
+import waitForExpect from 'wait-for-expect';
+import { SCORE_EVALUATIONS_COLLECTION, ScoreEvaluation } from '../../../lib/score-evaluation';
+import migration from '../../../migrations/20261213212641-add-score-evaluation-indexes.js';
 import GrouperWorker from '../src';
 import type { GroupWorkerTask, RepetitionDelta } from '../types/group-worker-task';
+import type { ScoreEvaluationTask } from '../../priority-score-evaluator/types/score-evaluation-task';
 import type { RedisClientType } from 'redis';
 import { createClient } from 'redis';
 import type { Collection } from 'mongodb';
@@ -111,13 +115,28 @@ describe('GrouperWorker', () => {
   let connection: MongoClient;
   let accountsConnection: MongoClient;
   let eventsCollection: Collection;
+  let evaluations: Collection<ScoreEvaluation>;
+  const scoreRequests: Promise<void>[] = [];
   let dailyEventsCollection: Collection;
   let repetitionsCollection: Collection;
   let projectsCollection: Collection;
   let redisClient: RedisClientType;
   let worker: GrouperWorker;
+  const publishScoreTask = jest.fn<Promise<void>, Parameters<GrouperWorker['addTaskAndConfirm']>>();
+
   beforeAll(async () => {
     worker = new GrouperWorker();
+    worker.muteLogger(true);
+    worker['addTaskAndConfirm'] = publishScoreTask;
+    const requestInitialScore = worker['requestInitialScore'].bind(worker);
+
+    worker['requestInitialScore'] = (...args) => {
+      const request = requestInitialScore(...args);
+
+      scoreRequests.push(request);
+
+      return request;
+    };
 
     await worker.start();
     connection = await MongoClient.connect(process.env.MONGO_EVENTS_DATABASE_URI, {
@@ -129,6 +148,8 @@ describe('GrouperWorker', () => {
       useUnifiedTopology: true,
     });
 
+    await migration.up(connection.db());
+    evaluations = connection.db().collection(SCORE_EVALUATIONS_COLLECTION);
     eventsCollection = connection.db().collection('events:' + projectIdMock);
     dailyEventsCollection = connection.db().collection('dailyEvents:' + projectIdMock);
     repetitionsCollection = connection.db().collection('repetitions:' + projectIdMock);
@@ -154,15 +175,130 @@ describe('GrouperWorker', () => {
    * Clears worker cache and mongodb before each test
    */
   beforeEach(async () => {
+    publishScoreTask.mockReset().mockResolvedValue(undefined);
     worker.clearCache();
     await eventsCollection.deleteMany({});
+    await evaluations.deleteMany({ projectId: projectIdMock });
     await dailyEventsCollection.deleteMany({});
     await repetitionsCollection.deleteMany({});
     await connection.db().collection('releases').deleteMany({ projectId: projectIdMock });
   });
 
   afterEach(async () => {
+    await Promise.allSettled(scoreRequests.splice(0));
     await redisClient.flushAll();
+  });
+
+  describe('Score evaluation requests', () => {
+    test('should request scoring once per group', async () => {
+      const getEvent = worker['getEvent'];
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        SCORE_CREATION_PRIMARY_EVALUATOR: 'creation-score',
+      });
+      let groupAtPublication: Promise<{ _id: mongodb.ObjectId } | null>;
+      let evaluationAtPublication: Promise<ScoreEvaluation | null>;
+      let confirm: () => void;
+      const confirmation = new Promise<void>(resolve => {
+        confirm = resolve;
+      });
+
+      // Make both concurrent handlers see a missing group before attempting real inserts.
+      worker['getEvent'] = jest.fn(getEvent)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      publishScoreTask.mockImplementationOnce((_queue, payload) => {
+        const { groupId } = payload as ScoreEvaluationTask;
+        const id = new mongodb.ObjectId(groupId);
+
+        groupAtPublication = eventsCollection.findOne({ _id: id });
+        evaluationAtPublication = evaluations.findOne({
+          projectId: projectIdMock,
+          groupId: id,
+          runAt: 0,
+        });
+
+        return confirmation;
+      });
+
+      try {
+        const timestamp = Math.floor(Date.now() / MS_IN_SEC);
+
+        await Promise.all([
+          worker.handle(generateTask({}, timestamp)),
+          worker.handle(generateTask({}, timestamp)),
+        ]);
+        await worker.handle(generateTask({}, timestamp));
+
+        const group = await eventsCollection.findOne({});
+
+        await waitForExpect(() => expect(publishScoreTask).toHaveBeenCalledTimes(1));
+        expect(await groupAtPublication).toMatchObject({ _id: group._id });
+        expect(await evaluationAtPublication).toMatchObject({
+          primaryEvaluatorId: 'creation-score',
+          shadowEvaluatorIds: [],
+          results: [],
+        });
+        expect(group).not.toHaveProperty('priority');
+        expect(group.totalCount).toBe(3);
+        expect(publishScoreTask).toHaveBeenCalledWith('score-evaluation', {
+          projectId: projectIdMock,
+          groupId: group._id.toString(),
+          runAt: 0,
+          evaluatorId: 'creation-score',
+        }, { priority: 3 });
+      } finally {
+        confirm();
+        env.restore();
+        worker['getEvent'] = getEvent;
+      }
+    });
+
+    test('should save the event when evaluation storage fails', async () => {
+      const storage = jest.spyOn(worker['evaluations'], 'getOrCreate')
+        .mockRejectedValueOnce(new Error('Evaluation database write failed'));
+
+      try {
+        await worker.handle(generateTask());
+        await Promise.allSettled(scoreRequests);
+
+        const group = await eventsCollection.findOne({});
+
+        expect(group).toMatchObject({
+          totalCount: 1,
+          usersAffected: 1,
+        });
+        expect(group).not.toHaveProperty('priority');
+        expect(await dailyEventsCollection.findOne({ groupHash: group.groupHash })).toMatchObject({
+          count: 1,
+          affectedUsers: 1,
+        });
+        expect(await evaluations.countDocuments({ projectId: projectIdMock })).toBe(0);
+        expect(publishScoreTask).not.toHaveBeenCalled();
+      } finally {
+        storage.mockRestore();
+      }
+    });
+
+    test('should ingest events when scoring cannot be queued', async () => {
+      publishScoreTask.mockRejectedValueOnce(new Error('Broker rejected publication'));
+
+      await worker.handle(generateTask());
+      await Promise.allSettled(scoreRequests);
+
+      const group = await eventsCollection.findOne({});
+
+      expect(group).toMatchObject({
+        totalCount: 1,
+        usersAffected: 1,
+      });
+      expect(group).not.toHaveProperty('priority');
+      expect(await dailyEventsCollection.findOne({ groupHash: group.groupHash })).toMatchObject({
+        count: 1,
+        affectedUsers: 1,
+      });
+      expect(publishScoreTask).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('Saving events', () => {
