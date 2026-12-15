@@ -1,0 +1,10 @@
+{
+  "name": "hawk-worker-priority-score-scheduler",
+  "version": "0.0.1",
+  "description": "Dispatches scheduled event group scoring requests.",
+  "main": "src/index.ts",
+  "author": "CodeX",
+  "license": "UNLICENSED",
+  "private": true,
+  "workerType": "cron-tasks/score-evaluation"
+}

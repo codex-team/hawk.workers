@@ -1,0 +1,11 @@
+{
+  "name": "hawk-worker-priority-score-evaluator",
+  "version": "0.0.1",
+  "description": "Evaluates event group impact scores.",
+  "main": "src/index.ts",
+  "repository": "https://github.com/codex-team/hawk.workers/tree/master/workers/priority-score-evaluator",
+  "author": "CodeX <codex.so>",
+  "license": "UNLICENSED",
+  "private": true,
+  "workerType": "score-evaluation"
+}

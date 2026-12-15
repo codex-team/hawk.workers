@@ -67,6 +67,9 @@ export abstract class Worker {
    */
   protected cache: CacheController;
 
+  /** Optional declaration settings for the worker's consumer queue. */
+  protected readonly queueOptions?: amqp.Options.AssertQueue;
+
   /**
    * Prometheus metrics
    * metricProcessedMessages: prom-client.Counter – number of successfully processed messages
@@ -366,7 +369,7 @@ export abstract class Worker {
     /**
      * Assert queue exists
      */
-    await this.channelWithRegistry.assertQueue(this.type);
+    await this.channelWithRegistry.assertQueue(this.type, this.queueOptions);
 
     this.channelWithRegistry.on('error', errorHandler);
 
