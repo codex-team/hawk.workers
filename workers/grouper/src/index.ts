@@ -2,10 +2,12 @@ import './env';
 import * as crypto from 'crypto';
 import * as mongodb from 'mongodb';
 import { DatabaseController } from '../../../lib/db/controller';
+import { BASELINE_EVALUATOR_ID, ScoreEvaluationStore } from '../../../lib/score-evaluation';
 import { Worker } from '../../../lib/worker';
 import * as WorkerNames from '../../../lib/workerNames';
 import * as pkg from '../package.json';
 import type { GroupWorkerTask, RepetitionDelta } from '../types/group-worker-task';
+import type { ScoreEvaluationTask } from '../../priority-score-evaluator/types/score-evaluation-task';
 import type {
   GroupedEventDBScheme,
   ProjectEventGroupingPatternsDBScheme,
@@ -67,6 +69,9 @@ export default class GrouperWorker extends Worker {
    */
   private eventsDb: DatabaseController = new DatabaseController(process.env.MONGO_EVENTS_DATABASE_URI);
 
+  /** Stores initial evaluations in the events database. */
+  private evaluations!: ScoreEvaluationStore;
+
   /**
    * Accounts database Controller
    */
@@ -113,7 +118,7 @@ export default class GrouperWorker extends Worker {
   public async start(): Promise<void> {
     console.log('starting grouper worker');
 
-    await this.eventsDb.connect();
+    this.evaluations = new ScoreEvaluationStore(await this.eventsDb.connect());
     await this.accountsDb.connect();
     this.prepareCache();
     console.log('redis initializing');
@@ -757,10 +762,11 @@ export default class GrouperWorker extends Worker {
   }
 
   /**
-   * Save event to database
+   * Save event as a group and starts scheduling its initial score.
    *
    * @param projectId - project id
    * @param groupedEventData - event data
+   * @returns {Promise<mongodb.ObjectID>} The ID of the inserted group.
    * @throws {ValidationError} if `projectID` is not provided or invalid
    * @throws {ValidationError} if `eventData` is not a valid object
    */
@@ -769,14 +775,47 @@ export default class GrouperWorker extends Worker {
       throw new ValidationError('Controller.saveEvent: Project ID is invalid or missed');
     }
 
-    return this.grouperMetrics.observeMongoDuration('saveEvent', async () => {
+    const insertedId = await this.grouperMetrics.observeMongoDuration('saveEvent', async () => {
       const collection = this.eventsDb.getConnection().collection(`events:${projectId}`);
 
       encodeUnsafeFields(groupedEventData);
 
-      return (await collection
-        .insertOne(groupedEventData)).insertedId as mongodb.ObjectID;
+      return (await collection.insertOne(groupedEventData)).insertedId as mongodb.ObjectID;
     });
+
+    this.requestInitialScore(projectId, insertedId).catch(error => {
+      this.logger.error(`[saveEvent] failed to schedule score evaluation: project=${projectId} group=${insertedId.toHexString()}`, error);
+    });
+
+    return insertedId;
+  }
+
+  /**
+   * Save the initial evaluation before publishing its score request.
+   *
+   * @param projectId - Project that owns the group
+   * @param groupId - ID of the new group
+   * @returns {Promise<void>} Completion of storage and confirmed publication
+   * @throws If storage or publication fails
+   */
+  private async requestInitialScore(projectId: string, groupId: mongodb.ObjectID): Promise<void> {
+    const runAt = 0;
+    const evaluation = await this.evaluations.getOrCreate({
+      projectId,
+      groupId,
+      runAt,
+    }, () => ({
+      primaryEvaluatorId: process.env.SCORE_CREATION_PRIMARY_EVALUATOR?.trim() || BASELINE_EVALUATOR_ID,
+      shadowEvaluatorIds: [],
+    }));
+    const task: ScoreEvaluationTask = {
+      projectId,
+      groupId: groupId.toHexString(),
+      runAt,
+      evaluatorId: evaluation.primaryEvaluatorId,
+    };
+
+    await this.addTaskAndConfirm(WorkerNames['PRIORITY-SCORE-EVALUATOR'], task, { priority: 3 });
   }
 
   /**
