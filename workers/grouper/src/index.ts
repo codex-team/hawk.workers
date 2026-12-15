@@ -5,6 +5,7 @@ import { DatabaseController } from '../../../lib/db/controller';
 import { Worker } from '../../../lib/worker';
 import * as WorkerNames from '../../../lib/workerNames';
 import * as pkg from '../package.json';
+import type { ImpactScoreTask } from '../../impact-scoring/types/impact-score-task';
 import type { GroupWorkerTask, RepetitionDelta } from '../types/group-worker-task';
 import type {
   GroupedEventDBScheme,
@@ -52,6 +53,11 @@ const DB_DUPLICATE_KEY_ERROR = '11000';
  * Retention period for daily Redis TimeSeries metrics in days
  */
 const DAILY_METRICS_RETENTION_DAYS = 90;
+
+/**
+ * Delivery priority for a newly saved event's impact scoring task
+ */
+const EVENT_IMPACT_SCORING_TASK_PRIORITY = 2;
 
 /**
  * Worker for handling Javascript events
@@ -251,7 +257,7 @@ export default class GrouperWorker extends Worker {
         /**
          * Insert new event
          */
-        await session.measureStep('saveNewEvent', () => {
+        const eventId = await session.measureStep('saveNewEvent', () => {
           return this.saveEvent(task.projectId, {
             groupHash: uniqueEventHash,
             totalCount: 1,
@@ -260,6 +266,17 @@ export default class GrouperWorker extends Worker {
             timestamp: task.timestamp,
             usersAffected: incrementAffectedUsers ? 1 : 0,
           } as GroupedEventDBScheme);
+        });
+
+        const scoreTask: ImpactScoreTask = {
+          type: 'score-event',
+          projectId: task.projectId,
+          eventId: eventId.toHexString(),
+          runAt: 0,
+        };
+
+        this.addTask(WorkerNames['IMPACT-SCORING'], scoreTask, { priority: EVENT_IMPACT_SCORING_TASK_PRIORITY }).catch(error => {
+          this.logger.warn(`Could not queue impact scoring for event ${scoreTask.eventId}`, error);
         });
 
         const eventCacheKey = await this.getEventCacheKey(task.projectId, uniqueEventHash);

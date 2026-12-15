@@ -8,6 +8,12 @@ import CacheController from '../lib/cache/controller';
 import createLogger from './logger';
 import { EventContext } from '@hawk.so/types';
 
+/** Caller-supplied settings for publishing a task. */
+interface TaskPublishOptions {
+  /** Message priority for queues configured to use priorities. */
+  priority?: number;
+}
+
 /**
  * Base worker class for processing tasks
  *
@@ -171,14 +177,16 @@ export abstract class Worker {
   /**
    * Adds task to other worker
    *
-   * @param {string} worker - worker's name'
+   * @param {string} worker - worker's name
    * @param {object} payload - payload object
+   * @param {TaskPublishOptions} options - message settings, e.g. priority
    */
   // eslint-disable-next-line @typescript-eslint/ban-types
-  public async addTask(worker: string, payload: object): Promise<boolean> {
+  public async addTask(worker: string, payload: object, options?: TaskPublishOptions): Promise<boolean> {
     return this.channelWithRegistry.sendToQueue(
       worker,
-      Buffer.from(JSON.stringify(payload))
+      Buffer.from(JSON.stringify(payload)),
+      options
     );
   }
 
@@ -199,6 +207,17 @@ export abstract class Worker {
    */
   public muteLogger(state: boolean): void {
     this.logger.level = state ? 'none' : (process.env.LOG_LEVEL || 'info');
+  }
+
+  /**
+   * Declare the queue this worker consumes.
+   *
+   * @param {amqp.Channel} channel - Registry consumer channel
+   * @returns {Promise<void>} Completion of queue declaration
+   * @throws If RabbitMQ rejects the declaration
+   */
+  protected async declareQueue(channel: amqp.Channel): Promise<void> {
+    await channel.assertQueue(this.type);
   }
 
   /**
@@ -239,9 +258,9 @@ export abstract class Worker {
     this.channelWithRegistry = await this.registryConnection.createChannel();
 
     /**
-     * Assert queue exists
+     * Declare the queue to consume
      */
-    await this.channelWithRegistry.assertQueue(this.type);
+    await this.declareQueue(this.channelWithRegistry);
 
     this.channelWithRegistry.on('error', errorHandler);
 

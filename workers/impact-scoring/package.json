@@ -1,0 +1,7 @@
+{
+  "name": "hawk-worker-impact-scoring",
+  "version": "1.0.0",
+  "main": "src/index.ts",
+  "license": "MIT",
+  "workerType": "cron-tasks/impact-scoring"
+}
