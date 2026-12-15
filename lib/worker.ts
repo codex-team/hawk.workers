@@ -8,6 +8,18 @@ import CacheController from '../lib/cache/controller';
 import createLogger from './logger';
 import { EventContext } from '@hawk.so/types';
 
+/** Caller-supplied settings for publishing a confirmed task. */
+interface TaskPublishOptions {
+  /** Message priority for queues configured to use priorities. */
+  priority?: number;
+}
+
+/** Publishes one encoded task on an open confirm channel and waits for broker acceptance. */
+type TaskPublisher = (worker: string, content: Buffer, options?: TaskPublishOptions) => Promise<void>;
+
+/** Rejects the waiting call when its task is returned or the publisher becomes unusable. */
+type RejectPublication = (error: Error) => void;
+
 /**
  * Base worker class for processing tasks
  *
@@ -92,6 +104,11 @@ export abstract class Worker {
    * One connection can has several channels.
    */
   private channelWithRegistry: amqp.Channel;
+
+  /**
+   * Shared publisher for confirmed tasks, including while its channel opens.
+   */
+  private taskPublisher?: Promise<TaskPublisher>;
 
   /**
    * {Map<Object, Promise>} tasksMap - current worker's tasks
@@ -202,11 +219,119 @@ export abstract class Worker {
   }
 
   /**
+   * Publishes a persistent task and waits for RabbitMQ to confirm it was routed.
+   *
+   * @param worker - Destination worker's queue name.
+   * @param payload - Task payload to encode as JSON.
+   * @param options - Optional settings for the published message.
+   * @returns {Promise<void>} Resolves after RabbitMQ confirms acceptance into the destination queue.
+   * @throws If the destination queue does not exist, the broker rejects the publication, or the channel fails.
+   */
+  // eslint-disable-next-line @typescript-eslint/ban-types
+  protected async addTaskAndConfirm(worker: string, payload: object, options?: TaskPublishOptions): Promise<void> {
+    const content = Buffer.from(JSON.stringify(payload));
+
+    if (!this.taskPublisher) {
+      this.taskPublisher = this.openTaskPublisher().catch((error) => {
+        this.taskPublisher = undefined;
+        throw error;
+      });
+    }
+
+    const publish = await this.taskPublisher;
+
+    return publish(worker, content, options);
+  }
+
+  /**
    * Create cache controller instance
    */
   protected prepareCache(): void {
     this.cache = new CacheController({
       prefix: this.type,
+    });
+  }
+
+  /**
+   * Open a separate publishing channel on the worker's existing RabbitMQ connection.
+   * A confirm alone does not tell us whether the task reached a queue. The publisher
+   * matches returned tasks to their waiting calls by message ID and rejects them.
+   * If the channel becomes unusable, it rejects pending calls so the next send can open a fresh channel.
+   *
+   * @returns {Promise<TaskPublisher>} The function that sends tasks and waits for broker acceptance.
+   * @throws If the confirm channel cannot be opened.
+   */
+  private async openTaskPublisher(): Promise<TaskPublisher> {
+    const channel = await this.registryConnection.createConfirmChannel();
+    const pending = new Map<string, RejectPublication>();
+    let nextMessageId = 0;
+    let closed: Error;
+
+    const onReturn = (message: amqp.Message): void => {
+      // RabbitMQ sends basic.return before acknowledging an unroutable message.
+      const messageId = message.properties.messageId;
+      const reject = pending.get(messageId);
+
+      if (reject) {
+        pending.delete(messageId);
+        reject(new Error(`Task queue "${message.fields.routingKey}" is unroutable`));
+      }
+    };
+    const retire = (error: Error): void => {
+      if (closed) {
+        return;
+      }
+
+      closed = error;
+      this.taskPublisher = undefined;
+      channel.removeListener('return', onReturn);
+      for (const reject of pending.values()) {
+        reject(closed);
+      }
+      pending.clear();
+    };
+    const onClose = (): void => {
+      // amqplib closes channels on connection loss, too.
+      retire(new Error('Task publisher closed before confirmation'));
+      channel.removeListener('error', retire);
+    };
+
+    channel.on('return', onReturn);
+    channel.on('error', retire);
+    channel.once('close', onClose);
+
+    return (worker, content, options) => new Promise<void>((resolve, reject) => {
+      if (closed) {
+        reject(closed);
+
+        return;
+      }
+
+      const messageId = String(++nextMessageId);
+      const messageOptions: amqp.Options.Publish = {
+        ...options,
+        persistent: true,
+        mandatory: true,
+        messageId,
+      };
+
+      pending.set(messageId, reject);
+      try {
+        channel.sendToQueue(worker, content, messageOptions, (error: Error | null) => {
+          pending.delete(messageId);
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      } catch (error) {
+        // amqplib 0.8.0 enqueues the confirm callback before sending. A throw can desync later confirms.
+        retire(error instanceof Error ? error : new Error(String(error)));
+        Promise.resolve()
+          .then(() => channel.close())
+          .catch(onClose);
+      }
     });
   }
 
