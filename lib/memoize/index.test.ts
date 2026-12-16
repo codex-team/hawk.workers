@@ -459,4 +459,39 @@ describe('memoize decorator — per-test inline classes', () => {
     expect(await sample.run()).toBe('ok');
     expect(sample.calls).toBe(2);
   });
+
+  it('should limit the total size of cached values when length is passed', async () => {
+    /**
+     *
+     */
+    class Sample {
+      public calls: number[] = [];
+
+      /**
+       * @param size
+       */
+      @memoize({ strategy: 'concat', max: 10, length: (value: number) => value })
+      public async run(size: number) {
+        this.calls.push(size);
+
+        return size;
+      }
+    }
+
+    const sample = new Sample();
+
+    await sample.run(4);
+    await sample.run(5);
+    await sample.run(4);
+    await sample.run(5);
+    expect(sample.calls).toEqual([4, 5]);
+
+    await sample.run(3);
+    await sample.run(4);
+    expect(sample.calls).toEqual([4, 5, 3, 4]);
+
+    await sample.run(11);
+    await sample.run(11);
+    expect(sample.calls).toEqual([4, 5, 3, 4, 11, 11]);
+  });
 });
