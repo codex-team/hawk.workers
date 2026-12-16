@@ -4,6 +4,7 @@ import { EventWorker } from '../../../lib/event-worker';
 import { DatabaseReadWriteError } from '../../../lib/workerErrors';
 import * as WorkerNames from '../../../lib/workerNames';
 import { GroupWorkerTask } from '../../grouper/types/group-worker-task';
+import { MAX_BACKTRACE_FRAMES } from '../../grouper/src/data-filter';
 import { SourceMapsRecord } from '../../release/types';
 import * as pkg from '../package.json';
 import { JavaScriptEventWorkerTask } from '../types/javascript-event-worker-task';
@@ -20,6 +21,17 @@ import { memoize } from '../../../lib/memoize';
  */
 /* eslint-disable-next-line no-unused-vars */
 const MEMOIZATION_TTL = Number(process.env.MEMOIZATION_TTL ?? 0);
+
+/**
+ * Total size in bytes of source map files whose parsed consumers are kept in memory. A parsed map takes 6-8 times its file size
+ */
+/* eslint-disable-next-line no-unused-vars */
+const SOURCE_MAP_CACHE_BYTES = 64_000_000;
+
+/**
+ * Parsed source map with the size of its file, null if the file is empty or invalid
+ */
+type CachedSourceMap = { consumer: SourceMapConsumer; size: number } | null;
 
 /**
  * Worker for handling Javascript events
@@ -72,13 +84,11 @@ export default class JavascriptEventWorker extends EventWorker {
    */
   public async handle(event: JavaScriptEventWorkerTask): Promise<void> {
     if (event.payload.release && event.payload.backtrace) {
-      this.logger.info('beautifyBacktrace called');
-
       try {
         event.payload.backtrace = await this.beautifyBacktrace({
           projectId: event.projectId,
           release: event.payload.release.toString(),
-          backtrace: event.payload.backtrace,
+          backtrace: event.payload.backtrace.slice(0, MAX_BACKTRACE_FRAMES),
         });
       } catch (err) {
         this.logger.error('Error while beautifing backtrace', err);
@@ -108,22 +118,17 @@ export default class JavascriptEventWorker extends EventWorker {
   private async beautifyBacktrace({ projectId, release, backtrace }: BeautifyBacktracePayload): Promise<BacktraceFrame[]> {
     const releaseRecord: SourceMapsRecord = await this.getReleaseRecord(projectId, release);
 
-    if (!releaseRecord) {
-      this.logger.info('beautifyBacktrace: no releaseRecord found');
-
+    if (!releaseRecord?.files?.length) {
       return backtrace;
     }
 
-    this.logger.info(`beautifyBacktrace: release record found: ${JSON.stringify(releaseRecord)}`);
+    const result: BacktraceFrame[] = [];
 
     /**
-     * If we have a source map associated with passed release, override some values in backtrace with original line/file
+     * Frames are consumed one by one, so frames from the same bundle reuse the cached source map
      */
-    return Promise.all(backtrace.map(async (frame: BacktraceFrame, index: number) => {
-      /**
-       * Consume rbacktrace frame and catch errors (send them to hawk)
-       */
-      return await this.consumeBacktraceFrame(frame, releaseRecord)
+    for (const [index, frame] of backtrace.entries()) {
+      const consumedFrame = await this.consumeBacktraceFrame(frame, releaseRecord)
         .catch((error) => {
           this.logger.error('Error while consuming ' + error.stack);
 
@@ -139,7 +144,14 @@ export default class JavascriptEventWorker extends EventWorker {
 
           return backtrace[index];
         });
-    }));
+
+      result.push(consumedFrame);
+    }
+
+    /**
+     * Copy strings so the cached result does not retain whole source files that lines were split from
+     */
+    return JSON.parse(JSON.stringify(result));
   }
 
   /**
@@ -154,8 +166,6 @@ export default class JavascriptEventWorker extends EventWorker {
      * Sometimes catcher can't extract file from the backtrace
      */
     if (!stackFrame.file) {
-      this.logger.info(`consumeBacktraceFrame: No stack frame file found`);
-
       return stackFrame;
     }
 
@@ -180,23 +190,14 @@ export default class JavascriptEventWorker extends EventWorker {
     });
 
     if (!mapForFrame) {
-      this.logger.info(`consumeBacktraceFrame: No map file found for the frame: ${JSON.stringify(stackFrame)}`);
-
       return stackFrame;
     }
 
-    /**
-     * Load source map content from Grid fs
-     */
-    const mapContent = await this.loadSourceMapFile(mapForFrame._id);
+    const consumer = (await this.getSourceMapConsumer(mapForFrame._id))?.consumer;
 
-    if (!mapContent) {
-      this.logger.info(`consumeBacktraceFrame: Can't load map content for ${JSON.stringify(mapForFrame)}`);
-
+    if (!consumer) {
       return stackFrame;
     }
-
-    const consumer = this.consumeSourceMap(mapContent);
 
     /**
      * Error's original position
@@ -264,30 +265,42 @@ export default class JavascriptEventWorker extends EventWorker {
   }
 
   /**
+   * Downloads and parses source map file. GridFS files never change, so the result is cached by file id
+   *
+   * @param mapId - id of the map file in the bucket
+   */
+  @memoize({ max: SOURCE_MAP_CACHE_BYTES, length: (cached: CachedSourceMap) => cached?.size || 1, ttl: MEMOIZATION_TTL, strategy: 'concat' })
+  private async getSourceMapConsumer(mapId: SourceMapDataExtended['_id']): Promise<CachedSourceMap> {
+    const mapContent = await this.loadSourceMapFile(mapId);
+
+    if (!mapContent?.length) {
+      return null;
+    }
+
+    const consumer = this.consumeSourceMap(mapContent.toString());
+
+    return consumer ? { consumer, size: mapContent.length } : null;
+  }
+
+  /**
    * Downloads source map file from Grid FS
    *
    * @param mapId - id of the map file in the bucket
    */
-  private loadSourceMapFile(mapId: SourceMapDataExtended['_id']): Promise<string> {
+  private loadSourceMapFile(mapId: SourceMapDataExtended['_id']): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-      let buf = Buffer.from('');
+      const chunks: Buffer[] = [];
 
       const readstream = this.db.getBucket().openDownloadStream(mapId)
-        .on('data', (chunk) => {
-          buf = Buffer.concat([buf, chunk]);
+        .on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
         })
         .on('error', (error) => {
           reject(error);
         })
         .on('end', () => {
-          const res = buf.toString();
-
-          /**
-           * Clean up memory
-           */
-          buf = null;
           readstream.destroy();
-          resolve(res);
+          resolve(Buffer.concat(chunks));
         });
     });
   }
@@ -339,8 +352,6 @@ export default class JavascriptEventWorker extends EventWorker {
             _id: -1,
           },
         });
-
-      this.logger.info(`Got release record: \n${JSON.stringify(releaseRecord)}`);
 
       return releaseRecord;
     } catch (err) {

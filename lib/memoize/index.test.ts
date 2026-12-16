@@ -402,4 +402,96 @@ describe('memoize decorator — per-test inline classes', () => {
     expect(second).toBe(first);
     expect(sample.calls).toBe(1);
   });
+
+  it('should share one pending call between concurrent callers with the same arguments', async () => {
+    /**
+     *
+     */
+    class Sample {
+      public calls = 0;
+
+      /**
+       * @param a
+       */
+      @memoize({ strategy: 'concat' })
+      public async run(a: number) {
+        this.calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        return a * 2;
+      }
+    }
+
+    const sample = new Sample();
+
+    expect(await Promise.all([sample.run(1), sample.run(1), sample.run(2)])).toEqual([2, 2, 4]);
+    expect(sample.calls).toBe(2);
+  });
+
+  it('should reject all concurrent callers and retry after a failed pending call', async () => {
+    /**
+     *
+     */
+    class Sample {
+      public calls = 0;
+
+      /**
+       *
+       */
+      @memoize({ strategy: 'concat' })
+      public async run() {
+        this.calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        if (this.calls === 1) {
+          throw new Error('fail');
+        }
+
+        return 'ok';
+      }
+    }
+
+    const sample = new Sample();
+
+    const results = await Promise.allSettled([sample.run(), sample.run()]);
+
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect(await sample.run()).toBe('ok');
+    expect(sample.calls).toBe(2);
+  });
+
+  it('should limit the total size of cached values when length is passed', async () => {
+    /**
+     *
+     */
+    class Sample {
+      public calls: number[] = [];
+
+      /**
+       * @param size
+       */
+      @memoize({ strategy: 'concat', max: 10, length: (value: number) => value })
+      public async run(size: number) {
+        this.calls.push(size);
+
+        return size;
+      }
+    }
+
+    const sample = new Sample();
+
+    await sample.run(4);
+    await sample.run(5);
+    await sample.run(4);
+    await sample.run(5);
+    expect(sample.calls).toEqual([4, 5]);
+
+    await sample.run(3);
+    await sample.run(4);
+    expect(sample.calls).toEqual([4, 5, 3, 4]);
+
+    await sample.run(11);
+    await sample.run(11);
+    expect(sample.calls).toEqual([4, 5, 3, 4, 11, 11]);
+  });
 });
