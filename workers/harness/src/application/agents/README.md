@@ -1,7 +1,6 @@
 # Agents
 
 Define each role's task, instructions and expected result.
-For example, the planner returns a proposed fix and plans for implementation and verification.
+The planner proposes a fix and outlines the implementation steps.
 The [workflow](../workflows/) chooses the next stage.
-
-**Open:** `verifier.ts` is needed only if a verification plan asks for a model review.
+Before opening a pull request, the workflow always runs the verifier on a separate model. The planner cannot skip this step.
