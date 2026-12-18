@@ -1,4 +1,5 @@
 # End-to-end tests
 
-Follow a manual request through the complete workflow in a test environment.
-For [Fix error](../../src/application/workflows/fix-error/), check for a single test pull request on success or a clear explanation when the run stops.
+Check that [Fix planning](../../src/application/workflows/fix-planning/) returns a plan without editing the source or opening a pull request.
+Start [Fix implementation](../../src/application/workflows/fix-implementation/) with the selected plan version.
+Expect exactly one test pull request after successful verification and authorization, or a clear explanation of why the run stopped.
