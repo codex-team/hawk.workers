@@ -1,8 +1,9 @@
 import JavascriptEventWorker from '../src';
 import '../../../env-test';
+import { SourceCodeLine } from '@hawk.so/types';
 
 describe('JavascriptEventWorker.readSourceLines', () => {
-  const readSourceLines = (source: string, line: number) => {
+  const readSourceLines = (source: string, line: number): SourceCodeLine[] => {
     const worker = new JavascriptEventWorker();
     const consumer = {
       sourceContentFor: jest.fn().mockReturnValue(source),
@@ -35,13 +36,34 @@ describe('JavascriptEventWorker.readSourceLines', () => {
     const source = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'].join(newline);
 
     expect(readSourceLines(source, 4)).toEqual([
-      { line: 1, content: 'one' },
-      { line: 2, content: 'two' },
-      { line: 3, content: 'three' },
-      { line: 4, content: 'four' },
-      { line: 5, content: 'five' },
-      { line: 6, content: 'six' },
-      { line: 7, content: 'seven' },
+      {
+        line: 1,
+        content: 'one',
+      },
+      {
+        line: 2,
+        content: 'two',
+      },
+      {
+        line: 3,
+        content: 'three',
+      },
+      {
+        line: 4,
+        content: 'four',
+      },
+      {
+        line: 5,
+        content: 'five',
+      },
+      {
+        line: 6,
+        content: 'six',
+      },
+      {
+        line: 7,
+        content: 'seven',
+      },
     ]);
   });
 
@@ -58,9 +80,18 @@ describe('JavascriptEventWorker.readSourceLines', () => {
 
   it('includes the final empty line when the source ends with a newline', () => {
     expect(readSourceLines('one\ntwo\n', 3)).toEqual([
-      { line: 1, content: 'one' },
-      { line: 2, content: 'two' },
-      { line: 3, content: '' },
+      {
+        line: 1,
+        content: 'one',
+      },
+      {
+        line: 2,
+        content: 'two',
+      },
+      {
+        line: 3,
+        content: '',
+      },
     ]);
   });
 
