@@ -356,4 +356,43 @@ export function useData(): string {
 
     expect(context).toBe('load');
   });
+
+  it('resolves class method context for TypeScript class with parameter decorators', () => {
+    const tsSource = `
+      @Service()
+      class AccountScopeRegistry {
+        constructor(@Inject('dep') private readonly dep: any) {}
+
+        public load() {
+          throw new Error('boom');
+        }
+      }
+    `;
+    const targetLine = tsSource.split('\n').findIndex((line) => line.includes('throw new Error')) + 1;
+    const context = getFunctionContext(
+      tsSource,
+      targetLine,
+      'src/shared/services/account-scope/service/account-scope-registry.ts'
+    );
+
+    expect(context).toBe('AccountScopeRegistry.load');
+  });
+
+  it('resolves class method context for standard exported class decorator syntax', () => {
+    const tsSource = `
+      export @sealed class StandardDecoratedService {
+        public load() {
+          throw new Error('boom');
+        }
+      }
+    `;
+    const targetLine = tsSource.split('\n').findIndex((line) => line.includes('throw new Error')) + 1;
+    const context = getFunctionContext(
+      tsSource,
+      targetLine,
+      'src/shared/services/standard-decorated-service.ts'
+    );
+
+    expect(context).toBe('StandardDecoratedService.load');
+  });
 });

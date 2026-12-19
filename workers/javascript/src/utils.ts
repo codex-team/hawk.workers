@@ -198,10 +198,29 @@ export function getFunctionContext(sourceCode: string, line: number, sourcePath?
   try {
     const parserPlugins = getBabelParserPluginsForFile(sourcePath, hasTypeScriptLang);
 
-    const ast = parse(codeToParse, {
-      sourceType: 'module',
-      plugins: parserPlugins,
-    });
+    let ast: ReturnType<typeof parse>;
+
+    try {
+      ast = parse(codeToParse, {
+        sourceType: 'module',
+        plugins: parserPlugins,
+      });
+    } catch (parseError) {
+      const legacyPlugins = parserPlugins.map((plugin) => (plugin === 'decorators' ? 'decorators-legacy' : plugin));
+
+      if (!legacyPlugins.some((plugin, index) => plugin !== parserPlugins[index])) {
+        throw parseError;
+      }
+
+      try {
+        ast = parse(codeToParse, {
+          sourceType: 'module',
+          plugins: legacyPlugins,
+        });
+      } catch {
+        throw parseError;
+      }
+    }
 
     traverse(ast as any, {
       /**
