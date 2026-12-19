@@ -126,7 +126,7 @@ describe('extractScriptFromSFC', () => {
 describe('getBabelParserPluginsForFile', () => {
   const base = [
     'classProperties',
-    'decorators',
+    'decorators-legacy',
     'optionalChaining',
     'nullishCoalescingOperator',
     'dynamicImport',
@@ -355,5 +355,26 @@ export function useData(): string {
     const context = getFunctionContext(svelteSource, targetLine, 'routes/+page.svelte');
 
     expect(context).toBe('load');
+  });
+
+  it('resolves class method context for TypeScript class with parameter decorators', () => {
+    const tsSource = `
+      @Service()
+      class AccountScopeRegistry {
+        constructor(@Inject('dep') private readonly dep: any) {}
+
+        public load() {
+          throw new Error('boom');
+        }
+      }
+    `;
+    const targetLine = tsSource.split('\n').findIndex((line) => line.includes('throw new Error')) + 1;
+    const context = getFunctionContext(
+      tsSource,
+      targetLine,
+      'src/shared/services/account-scope/service/account-scope-registry.ts'
+    );
+
+    expect(context).toBe('AccountScopeRegistry.load');
   });
 });

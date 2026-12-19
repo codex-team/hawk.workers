@@ -125,7 +125,7 @@ export function extractScriptFromSFC(
 export function getBabelParserPluginsForFile(sourcePath?: string, hasTypeScriptLang?: boolean): any[] {
   const basePlugins: string[] = [
     'classProperties',
-    'decorators',
+    'decorators-legacy',
     'optionalChaining',
     'nullishCoalescingOperator',
     'dynamicImport',
