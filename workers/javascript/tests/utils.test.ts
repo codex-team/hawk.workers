@@ -126,7 +126,7 @@ describe('extractScriptFromSFC', () => {
 describe('getBabelParserPluginsForFile', () => {
   const base = [
     'classProperties',
-    'decorators-legacy',
+    'decorators',
     'optionalChaining',
     'nullishCoalescingOperator',
     'dynamicImport',
@@ -376,5 +376,23 @@ export function useData(): string {
     );
 
     expect(context).toBe('AccountScopeRegistry.load');
+  });
+
+  it('resolves class method context for standard exported class decorator syntax', () => {
+    const tsSource = `
+      export @sealed class StandardDecoratedService {
+        public load() {
+          throw new Error('boom');
+        }
+      }
+    `;
+    const targetLine = tsSource.split('\n').findIndex((line) => line.includes('throw new Error')) + 1;
+    const context = getFunctionContext(
+      tsSource,
+      targetLine,
+      'src/shared/services/standard-decorated-service.ts'
+    );
+
+    expect(context).toBe('StandardDecoratedService.load');
   });
 });
