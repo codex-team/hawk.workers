@@ -34,17 +34,6 @@ const SOURCE_MAP_CACHE_BYTES = 64_000_000;
 type CachedSourceMap = { consumer: SourceMapConsumer; size: number } | null;
 
 /**
- * Materialize a string before it is placed in the backtrace cache.
- *
- * Strings returned by String.prototype.slice may retain their much larger
- * source string in V8. Source maps often contain full source files, so keeping
- * a small source-code window must not keep the complete file alive as well.
- */
-function copyString(value: string): string {
-  return JSON.parse(JSON.stringify(value));
-}
-
-/**
  * Worker for handling Javascript events
  */
 export default class JavascriptEventWorker extends EventWorker {
@@ -270,7 +259,7 @@ export default class JavascriptEventWorker extends EventWorker {
       line: originalLocation.line,
       column: originalLocation.column,
       file: originalLocation.source,
-      function: typeof functionContext === 'string' ? copyString(functionContext) : functionContext,
+      function: functionContext,
       sourceCode: lines,
     }) as BacktraceFrame;
   }
@@ -353,7 +342,7 @@ export default class JavascriptEventWorker extends EventWorker {
       if (lineNumber >= firstLine) {
         focusedLines.push({
           line: lineNumber,
-          content: copyString(sourceContent.slice(lineStart, lineEnd)),
+          content: sourceContent.slice(lineStart, lineEnd),
         } as SourceCodeLine);
       }
 
