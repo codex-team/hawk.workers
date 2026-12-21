@@ -31,6 +31,11 @@ export interface MemoizeOptions {
    * It allows to skip caching for list of return values specified
    */
   skipCache?: any[]
+
+  /**
+   * Size of a cached value, then max limits the total size instead of the number of values
+   */
+  length?: (value: any) => number;
 }
 
 /**
@@ -46,6 +51,7 @@ export function memoize(options: MemoizeOptions = {}): MethodDecorator {
     ttl = 1000 * 60 * 30,
     strategy = 'concat',
     skipCache = [],
+    length,
   } = options;
   /* eslint-enable */
 
@@ -72,6 +78,7 @@ export function memoize(options: MemoizeOptions = {}): MethodDecorator {
       const cache: LRUCache<string, any> = this[cacheKey] ??= new LRUCache<string, any>({
         max,
         maxAge: ttl,
+        length,
       });
 
       const key = strategy === 'hash'
@@ -87,18 +94,35 @@ export function memoize(options: MemoizeOptions = {}): MethodDecorator {
         return cachedResult;
       }
 
-      try {
-        const result = await originalMethod.apply(this, args);
+      /**
+       * Concurrent calls with the same key share one pending computation
+       */
+      const pending: Map<string, Promise<unknown>> = this[`memoizePending:${String(propertyKey)}`] ??= new Map();
 
-        if (!skipCache.includes(result)) {
-          cache.set(key, result);
-        }
-
-        return result;
-      } catch (err) {
-        cache.del(key);
-        throw err;
+      if (pending.has(key)) {
+        return pending.get(key);
       }
+
+      const promise = (async (): Promise<unknown> => {
+        try {
+          const result = await originalMethod.apply(this, args);
+
+          if (!skipCache.includes(result)) {
+            cache.set(key, result);
+          }
+
+          return result;
+        } catch (err) {
+          cache.del(key);
+          throw err;
+        } finally {
+          pending.delete(key);
+        }
+      })();
+
+      pending.set(key, promise);
+
+      return promise;
     };
 
     return descriptor;
