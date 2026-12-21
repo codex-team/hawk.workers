@@ -149,7 +149,7 @@ export default class JavascriptEventWorker extends EventWorker {
     }
 
     /**
-     * Copy strings so the cached result does not retain whole source files that lines were split from
+     * Copy strings so the cached result does not retain whole source files that lines were derived from
      */
     return JSON.parse(JSON.stringify(result));
   }
@@ -323,15 +323,38 @@ export default class JavascriptEventWorker extends EventWorker {
     }
 
     const margin = 5;
-    const lines = sourceContent.split(/(?:\r\n|\r|\n)/g);
-    const focusedLines = lines.slice(original.line - margin - 1, original.line + margin);
+    const firstLine = Math.max(original.line - margin, 1);
+    const lastLine = original.line + margin;
+    const newline = /\r\n|\r|\n/g;
+    const focusedLines: SourceCodeLine[] = [];
+    let lineNumber = 1;
+    let lineStart = 0;
 
-    return focusedLines.map((line, idx) => {
-      return {
-        line: Math.max(original.line - margin + idx, 1),
-        content: line,
-      } as SourceCodeLine;
-    });
+    /**
+     * Do not split the entire source file when only an eleven-line window is
+     * needed. In addition to the allocation cost, split's sliced strings can
+     * retain the full source in the memoized beautified backtrace.
+     */
+    while (lineNumber <= lastLine) {
+      const match = newline.exec(sourceContent);
+      const lineEnd = match ? match.index : sourceContent.length;
+
+      if (lineNumber >= firstLine) {
+        focusedLines.push({
+          line: lineNumber,
+          content: sourceContent.slice(lineStart, lineEnd),
+        } as SourceCodeLine);
+      }
+
+      if (!match) {
+        break;
+      }
+
+      lineStart = match.index + match[0].length;
+      lineNumber++;
+    }
+
+    return focusedLines;
   }
 
   /**
