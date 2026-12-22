@@ -1,6 +1,6 @@
 # Verification rules
 
-The domain defines the checks every patch must pass. The planner may add checks for a specific fix but cannot remove or replace required checks.
-A verdict covers only the patch version and checks the verifier evaluated.
+Every patch must meet all the criteria in `criteria.ts`. The planner may add checks for a specific fix but cannot remove or replace these criteria.
+A verdict applies only to the exact patch the verifier reviewed. If the patch changes, it must be verified again.
 
-**Open:** `plan.ts` and `verdict.ts` illustrate one possible way to represent the checks and their results.
+**Open:** the criteria and the verdict format in `verdict.ts` are a proposal. Checks added by the planner are not supported yet.
