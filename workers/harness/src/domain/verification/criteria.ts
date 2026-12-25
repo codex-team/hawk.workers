@@ -5,7 +5,7 @@ export const CRITERIA = {
   C3: 'The new code produces the result expected by the plan',
   C4: 'Does not break other behavior',
   C5: 'Minimal, in scope and follows the supplied repository policies',
-  C6: 'The implementer\'s explanation matches the actual code changes',
+  C6: 'The patch explanation matches the actual code changes',
 } as const;
 
 export type CriterionId = keyof typeof CRITERIA;
