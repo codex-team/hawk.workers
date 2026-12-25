@@ -46,22 +46,28 @@ const criterionSchema = yup.object({
   status: yup.string().oneOf(['pass', 'fail', 'unclear'])
     .required(),
   reason: text,
-}).required();
+}).noUnknown()
+  .required();
 
 const reviewSchema = yup.object({
   criteria: yup.object(
     Object.fromEntries(Object.keys(CRITERIA).map((id) => [id, criterionSchema]))
-  ).required(),
+  ).noUnknown()
+    .required(),
   issues: yup.array().of(yup.object({
     where: text,
     problem: text,
     fix: text,
-  }).required())
-    .defined(),
+  }).noUnknown()
+    .required())
+    .defined()
+    .nullable(false),
   missingInfo: yup.array().of(text)
-    .defined(),
+    .defined()
+    .nullable(false),
   summary: text,
-}).required();
+}).noUnknown()
+  .required();
 
 /**
  * Reviews a patch with one model call and decides the verdict.
