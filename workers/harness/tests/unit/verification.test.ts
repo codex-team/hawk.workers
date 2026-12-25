@@ -1,0 +1,79 @@
+import { verify, VerifierInput } from '../../src/application/agents/verifier';
+
+const input: VerifierInput = {
+  issue: '',
+  plan: '',
+  source: '',
+  patch: '',
+  explanation: '',
+  testResults: '',
+  policies: '',
+};
+
+/**
+ * Verifies a fake model answer. By default, every criterion passes
+ *
+ * @param criteria - criterion statuses to override, e.g. { C1: 'fail' }
+ * @param fields - other answer fields to override, e.g. { issues: null }
+ */
+function verifyAnswer(criteria: Record<string, unknown>, fields: Record<string, unknown> = {}): ReturnType<typeof verify> {
+  const statuses = {
+    C1: 'pass',
+    C2: 'pass',
+    C3: 'pass',
+    C4: 'pass',
+    C5: 'pass',
+    C6: 'pass',
+    ...criteria,
+  };
+  const answer = {
+    criteria: Object.fromEntries(
+      Object.entries(statuses).map(([id, status]) => [id, status && {
+        status,
+        reason: 'Reason',
+      }])
+    ),
+    issues: [],
+    missingInfo: [],
+    summary: 'Summary',
+    ...fields,
+  };
+
+  return verify({ generate: async () => answer }, input);
+}
+
+describe('Verification', () => {
+  it('should approve when every criterion passes', async () => {
+    expect((await verifyAnswer({})).verdict).toBe('approved');
+  });
+
+  it('should reject when a criterion fails, even if another is unclear', async () => {
+    const { verdict } = await verifyAnswer({
+      C1: 'unclear',
+      C2: 'fail',
+    });
+
+    expect(verdict).toBe('rejected');
+  });
+
+  it('should need info when a criterion is unclear', async () => {
+    expect((await verifyAnswer({ C1: 'unclear' })).verdict).toBe('needs_info');
+  });
+
+  it('should need info when information is missing', async () => {
+    const { verdict } = await verifyAnswer({}, { missingInfo: [ 'Source of the caller' ] });
+
+    expect(verdict).toBe('needs_info');
+  });
+
+  it.each([
+    ['issues is null', {}, { issues: null } ],
+    ['missingInfo is null', {}, { missingInfo: null } ],
+    ['a criterion is missing', { C6: undefined }, {} ],
+    ['a status is unknown', { C1: 'ok' }, {} ],
+    ['there is an extra criterion', { C7: 'fail' }, {} ],
+    ['an extra criterion is null', { C7: null }, {} ],
+  ])('should throw a validation error when %s', async (_case, criteria, fields) => {
+    await expect(verifyAnswer(criteria, fields)).rejects.toMatchObject({ name: 'ValidationError' });
+  });
+});
