@@ -4,31 +4,128 @@ const SECRET_PATTERNS: RegExp[] = [
   /sk-proj-[A-Za-z0-9_-]+/g,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
   /AKIA[0-9A-Z]{16}/g,
-  /Bearer\s+[A-Za-z0-9._~+/=-]+/gi,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z]+ )*PRIVATE KEY-----/g,
 ];
-const SENSITIVE_FIELD = /(\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?(?:id|token)|aws_secret_access_key)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\r\n]+)/gi;
-const SENSITIVE_HEADER = /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^,}\r\n]+)/gi;
-const CREDENTIAL_URL = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]+@/gi;
+const SECRET_MARKER = '[REDACTED_SECRET]';
+const FIELD_NAME = /\b(?:[a-z0-9_]+_)?(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|session(?:[_-]?(?:id|token))?|secret_access_key)\b/;
+const HEADER_NAME = /\b(?:authorization|proxy-authorization|cookie|set-cookie)\b/;
+const SENSITIVE_KEY = new RegExp('(?:' + FIELD_NAME.source + '|' + HEADER_NAME.source + ')$', 'i');
+const QUOTED_VALUE = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'/;
+
+/**
+ * @param name - Credential field or header name.
+ * @param unquoted - Value boundary for unquoted text.
+ */
+function fieldPattern(name: RegExp, unquoted: RegExp): RegExp {
+  return new RegExp('(' + name.source + /["']?[ \t]*[:=][ \t]*/.source + ')(?:' + QUOTED_VALUE.source + '|' + unquoted.source + ')', 'gi');
+}
+
+// Capture the prefix to keep the field name or URL scheme in the output.
+const SENSITIVE_FIELD = fieldPattern(FIELD_NAME, /[^\s,;}]+/);
+const SENSITIVE_HEADER = fieldPattern(HEADER_NAME, /[^\r\n]+/);
+const CREDENTIAL_URL = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/@]*(?=@)/gi;
 
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const MIN_PHONE_DIGITS = 7;
 const MAX_PHONE_DIGITS = 15;
 // Numeric evidence is ambiguous. Redact phone numbers only in named fields,
 // including JSON keys, rather than treating every long number as a phone.
-const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telephone)\b["']?\s*[:=]\s*["']?)(\+?\d[\d ()-]*\d)/gi;
+const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telephone)\b["']?\s*[:=]\s*["']?)(\+?\(?\d[\d ().-]*\d)/gi;
 
 /**
- * Redacts credentials before Hawk or repository content is sent to a model.
+ * Redacts credentials in unstructured text.
  *
  * @param value - Untrusted text that may contain credentials.
  */
-export function redactSecrets(value: string): string {
-  const fields = value.replace(SENSITIVE_HEADER, '$1[REDACTED_SECRET]')
-    .replace(SENSITIVE_FIELD, '$1[REDACTED_SECRET]')
-    .replace(CREDENTIAL_URL, '$1[REDACTED_SECRET]@');
+function redactTextSecrets(value: string): string {
+  // Every detector sees the same input. A field can cover just the first word
+  // of a longer credential, such as a Bearer value or multiline private key.
+  const ranges: { start: number; end: number }[] = [];
 
-  return SECRET_PATTERNS.reduce((result, pattern) => result.replace(pattern, '[REDACTED_SECRET]'), fields);
+  for (const pattern of [...SECRET_PATTERNS, SENSITIVE_HEADER, SENSITIVE_FIELD, CREDENTIAL_URL]) {
+    for (const match of value.matchAll(pattern)) {
+      ranges.push({
+        start: match.index + (match[1]?.length ?? 0),
+        end: match.index + match[0].length,
+      });
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  let result = '';
+  let cursor = 0;
+
+  for (const { start, end } of ranges) {
+    if (start >= cursor) {
+      result += value.slice(cursor, start) + SECRET_MARKER;
+    }
+    cursor = Math.max(cursor, end);
+  }
+
+  return result + value.slice(cursor);
+}
+
+/**
+ * Walk validated JSON tokens so masking a header array or object leaves
+ * neighboring evidence (including large numeric IDs) byte-for-byte intact.
+ *
+ * @param value - Complete JSON object or array.
+ */
+function redactJson(value: string): string {
+  const tokens = /"(?:\\.|[^"\\])*"(\s*:)?|[[\]{}]|[^\s,:[\]{}"]+/g;
+  let maskNext = false;
+  let depth = 0;
+  let cursor = 0;
+  let result = '';
+
+  for (const match of value.matchAll(tokens)) {
+    const [token, separator] = match;
+    const end = match.index + token.length;
+
+    if (maskNext || depth > 0) {
+      if (maskNext) {
+        result += value.slice(cursor, match.index) + JSON.stringify(SECRET_MARKER);
+        maskNext = false;
+      }
+      if (token === '[' || token === '{') {
+        depth++;
+      } else if (token === ']' || token === '}') {
+        depth--;
+      }
+      cursor = end;
+      continue;
+    }
+    if (!token.startsWith('"')) {
+      continue;
+    }
+    const text: string = JSON.parse(token.slice(0, token.length - (separator?.length ?? 0)));
+    const clean = redactTextSecrets(text);
+
+    maskNext = !!separator && SENSITIVE_KEY.test(text.trim());
+    if (clean !== text) {
+      result += value.slice(cursor, match.index) + JSON.stringify(clean) + (separator ?? '');
+      cursor = end;
+    }
+  }
+
+  return result + value.slice(cursor);
+}
+
+/**
+ * @param value - Untrusted text that may contain credentials.
+ */
+export function redactSecrets(value: string): string {
+  if (/^\s*(?:\{|\[)/.test(value)) {
+    try {
+      JSON.parse(value);
+
+      return redactJson(value);
+    } catch {
+      // Partial JSON and log fragments still need the text detectors.
+    }
+  }
+
+  return redactTextSecrets(value);
 }
 
 /**
@@ -68,5 +165,5 @@ export function wrapUntrusted(label: string, value: string): string {
   const content = redactUntrustedText(value).replace(/&/g, '&amp;')
     .replace(/</g, '&lt;');
 
-  return `<untrusted-data name="${escape(label)}">\n${content}\n</untrusted-data>`;
+  return `<untrusted-data name="${escape(redactUntrustedText(label))}">\n${content}\n</untrusted-data>`;
 }

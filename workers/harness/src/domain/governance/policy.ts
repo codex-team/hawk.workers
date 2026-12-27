@@ -1,4 +1,4 @@
-import { realpathSync, lstatSync } from 'fs';
+import { realpathSync, lstatSync, statSync } from 'fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'path';
 
 /** Capabilities exposed to an agent. The default policy is intentionally small. */
@@ -71,18 +71,33 @@ export function createPolicy(
     throw new Error('workspaceRoot must be an absolute path');
   }
 
-  if (typeof overrides?.projectId !== 'string' || !overrides.projectId.trim()) {
+  const policy = {
+    ...DEFAULT_POLICY,
+    ...overrides,
+  };
+
+  if (typeof policy.projectId !== 'string' || !policy.projectId.trim()) {
     throw new Error('projectId must be a nonempty string');
   }
-  if (overrides.readOnlyTools && overrides.readOnlyTools.some(tool => !READ_ONLY_TOOLS.includes(tool))) {
+  if (!Array.isArray(policy.readOnlyTools) || policy.readOnlyTools.some(tool => !READ_ONLY_TOOLS.includes(tool))) {
     throw new Error('readOnlyTools must contain only read-only capabilities');
+  }
+  if (!Array.isArray(policy.allowedEnvironments) ||
+    policy.allowedEnvironments.some(env => env !== 'development' && env !== 'production')) {
+    throw new Error('Invalid allowed environments');
+  }
+  if ([policy.allowAutoRun, policy.allowShell, policy.allowChecks, policy.allowWrites, policy.allowPackageInstallation]
+    .some(flag => typeof flag !== 'boolean')) {
+    throw new Error('Capability flags must be booleans');
+  }
+  if (!statSync(workspaceRoot).isDirectory()) {
+    throw new Error('workspaceRoot must be a directory');
   }
 
   return {
-    ...DEFAULT_POLICY,
-    ...overrides,
-    readOnlyTools: [ ...(overrides.readOnlyTools ?? DEFAULT_POLICY.readOnlyTools) ],
-    allowedEnvironments: [ ...(overrides.allowedEnvironments ?? DEFAULT_POLICY.allowedEnvironments) ],
+    ...policy,
+    readOnlyTools: [ ...policy.readOnlyTools ],
+    allowedEnvironments: [ ...policy.allowedEnvironments ],
     workspaceRoot: realpathSync.native(workspaceRoot),
   };
 }
@@ -93,14 +108,23 @@ export function createPolicy(
  */
 function pathIsWithinWorkspace(path: string, workspaceRoot: string): boolean {
   try {
-    const boundary = realpathSync.native(workspaceRoot);
-
     // Reject parent traversal before any lexical normalization can hide a
     // symlink followed by '..'. This applies to existing and new targets.
-    if (path.split(/[\\/]/).includes('..')) {
+    if (typeof path !== 'string' || path.split(/[\\/]/).includes('..') || /^[\\/]{2}/.test(path)) {
       return false;
     }
-    let candidate = resolve(boundary, path);
+    const within = (target: string): boolean => {
+      const offset = relative(workspaceRoot, target);
+
+      return offset !== '..' && !offset.startsWith('..' + sep) && !isAbsolute(offset);
+    };
+    let candidate = resolve(workspaceRoot, path);
+
+    // Reject foreign paths before touching the target. Never adopt a new
+    // root if a link replaces the original directory during the run.
+    if (!within(candidate) || realpathSync.native(workspaceRoot) !== workspaceRoot) {
+      return false;
+    }
     // For a new file, validate its nearest existing ancestor. lstat ensures
     // dangling links fail closed instead of being treated as missing files.
 
@@ -120,9 +144,8 @@ function pathIsWithinWorkspace(path: string, workspaceRoot: string): boolean {
         candidate = parent;
       }
     }
-    const relativePath = relative(boundary, realpathSync.native(candidate));
 
-    return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
+    return within(realpathSync.native(candidate));
   } catch {
     return false;
   }
@@ -145,7 +168,7 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
   if (!policy.allowedEnvironments.includes(request.environment)) {
     return {
       allowed: false,
-      reason: `environment ${request.environment} is not enabled by policy`,
+      reason: 'environment is not enabled by policy',
     };
   }
 
@@ -156,7 +179,8 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
       reason: 'file operations require a nonempty path',
     };
   }
-  if (request.path !== undefined && !pathIsWithinWorkspace(request.path, policy.workspaceRoot)) {
+  // Pathless searches still operate on the workspace root.
+  if (!pathIsWithinWorkspace(request.path === undefined ? '.' : request.path, policy.workspaceRoot)) {
     return {
       allowed: false,
       reason: 'path is outside the run workspace',
@@ -179,7 +203,7 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
     ['auto_run', policy.allowAutoRun],
   ]);
 
-  if (flags.get(request.tool)) {
+  if (flags.get(request.tool) === true) {
     return {
       allowed: true,
       reason: 'capability is explicitly enabled by policy',
@@ -188,6 +212,6 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
 
   return {
     allowed: false,
-    reason: `tool ${request.tool} is denied by policy`,
+    reason: 'tool is denied by policy',
   };
 }

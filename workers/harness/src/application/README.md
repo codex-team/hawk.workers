@@ -10,3 +10,8 @@ limits. The default of eight is a conservative fallback, not an agent benchmark.
 Only a human-approved phase may enable writes or checks. Every admitted attempt
 must be settled once with actual usage, including failures; provider limits must
 enforce reservations before execution. Accounting survives settlement audit errors.
+
+Use one gate per run. Resume from the latest fully settled budget only. Its
+iteration count determines the next attempt ID. Report costs in USD to at most
+nine decimal places. The gate accounts for reservations and charges in integer
+nanodollars and rejects finer precision.

@@ -1,14 +1,12 @@
 import { AuditSink } from '../ports/audit';
 import { GovernanceEvent } from '../../domain/governance/audit';
-import { BudgetUsage, canSpend, costExceeds, GovernanceLimits, recordFailure, recordSuccess, spend } from '../../domain/governance/limits';
+import { BudgetUsage, canSpend, GovernanceLimits, nanos, recordFailure, recordSuccess, spend, updateCost } from '../../domain/governance/limits';
 import { authorize, AuthorizationDecision, AuthorizationRequest, GovernancePolicy } from '../../domain/governance/policy';
 import { redactUntrustedText } from '../context/redaction';
 
 const MAX_AUDIT_TEXT_LENGTH = 512;
 
-/**
- *
- */
+/** Denial after the decision has been recorded. */
 export class GovernanceDeniedError extends Error {
   /**
    * @param message - Reason the governance boundary denied an operation.
@@ -22,7 +20,6 @@ export class GovernanceDeniedError extends Error {
 /** One reusable boundary for tool calls and model attempts. */
 export class GovernanceGate {
   private queue: Promise<unknown> = Promise.resolve();
-  private nextAttemptId = 0;
   private readonly attempts = new Map<number, Pick<BudgetUsage, 'tokens' | 'costUsd'>>();
   /**
    * @param policy - Capabilities and scope assigned to this run.
@@ -38,12 +35,33 @@ export class GovernanceGate {
     private readonly audit: AuditSink,
     private readonly runId: string
   ) {
-    this.usage = { ...usage };
+    const { iterations, consecutiveFailures } = usage;
+    const { maxIterations, maxConsecutiveFailures, maxTokens, maxCostUsd } = limits;
+
+    this.policy = {
+      ...policy,
+      readOnlyTools: [ ...policy.readOnlyTools ],
+      allowedEnvironments: [ ...policy.allowedEnvironments ],
+    };
+    this.usage = {
+      ...this.snapshotAmount(usage),
+      iterations,
+      consecutiveFailures,
+    };
+    this.limits = {
+      maxIterations,
+      maxConsecutiveFailures,
+      maxTokens,
+      maxCostUsd,
+    };
+    nanos(maxCostUsd);
+    if ([iterations, consecutiveFailures, maxIterations, maxConsecutiveFailures, maxTokens]
+      .some(value => !Number.isSafeInteger(value) || value < 0)) {
+      throw new Error('Budget counters and limits must be nonnegative safe integers');
+    }
   }
 
-  /**
-   *
-   */
+  /** Includes unsettled reservations. Resume only from a fully settled snapshot. */
   public get budget(): BudgetUsage {
     return { ...this.usage };
   }
@@ -52,16 +70,21 @@ export class GovernanceGate {
    * @param request - Tool invocation to authorize and audit.
    */
   public async authorize(request: AuthorizationRequest): Promise<AuthorizationDecision> {
-    const decision = authorize(this.policy, request);
+    const snapshot = {
+      tool: request?.tool,
+      projectId: request?.projectId,
+      environment: request?.environment,
+      path: request?.path,
+    };
+    const decision = authorize(this.policy, snapshot);
+    const details: GovernanceEvent['details'] = {};
 
-    const sanitize = (text: string): string => redactUntrustedText(text).slice(0, MAX_AUDIT_TEXT_LENGTH);
-
-    await this.record('authorization', decision.allowed, decision.reason, {
-      tool: sanitize(request.tool),
-      projectId: sanitize(request.projectId),
-      environment: sanitize(request.environment),
-      ...(request.path === undefined ? {} : { path: sanitize(request.path) }),
-    });
+    for (const [key, value] of Object.entries(snapshot)) {
+      if (typeof value === 'string') {
+        details[key] = redactUntrustedText(value).slice(0, MAX_AUDIT_TEXT_LENGTH);
+      }
+    }
+    await this.record('authorization', decision.allowed, decision.reason, details);
     if (!decision.allowed) {
       throw new GovernanceDeniedError(decision.reason);
     }
@@ -75,16 +98,17 @@ export class GovernanceGate {
    * @param reservation - Maximum token and cost usage reserved for the attempt.
    */
   public async beginAttempt(reservation: Pick<BudgetUsage, 'tokens' | 'costUsd'>): Promise<number> {
-    this.validateAmount(reservation);
-    const amount = { ...reservation };
+    const amount = this.snapshotAmount(reservation);
 
     return this.serial(async () => {
       const decision = canSpend(this.usage, this.limits, amount);
+      const id = this.usage.iterations + 1;
+      const next = decision.allowed ? spend(this.usage, amount) : this.usage;
 
       // Admission is serialized through the audit write. A failed write admits
       // no attempt and changes no usage.
       await this.record('limit', decision.allowed, decision.reason || 'within limits', {
-        attemptId: this.nextAttemptId + 1,
+        ...(decision.allowed ? { attemptId: id } : {}),
         reservedTokens: amount.tokens,
         reservedCostUsd: amount.costUsd,
         usedTokens: this.usage.tokens,
@@ -93,8 +117,7 @@ export class GovernanceGate {
       if (!decision.allowed) {
         throw new GovernanceDeniedError(`governance limit reached: ${decision.reason}`);
       }
-      this.usage = spend(this.usage, amount);
-      const id = ++this.nextAttemptId;
+      this.usage = next;
 
       this.attempts.set(id, amount);
 
@@ -110,8 +133,10 @@ export class GovernanceGate {
    * @param succeeded - Whether execution completed successfully.
    */
   public async finishAttempt(id: number, actual: Pick<BudgetUsage, 'tokens' | 'costUsd'>, succeeded: boolean): Promise<void> {
-    this.validateAmount(actual);
-    const amount = { ...actual };
+    if (typeof succeeded !== 'boolean') {
+      throw new Error('Attempt success must be a boolean');
+    }
+    const amount = this.snapshotAmount(actual);
 
     return this.serial(async () => {
       const reserved = this.attempts.get(id);
@@ -119,12 +144,12 @@ export class GovernanceGate {
       if (!reserved) {
         throw new Error('Unknown or already completed attempt');
       }
-      const exceeded = amount.tokens > reserved.tokens || costExceeds(amount.costUsd, reserved.costUsd);
+      const exceeded = amount.tokens > reserved.tokens || nanos(amount.costUsd) > nanos(reserved.costUsd);
 
       this.usage = {
         ...this.usage,
         tokens: this.usage.tokens - reserved.tokens + amount.tokens,
-        costUsd: this.usage.costUsd - reserved.costUsd + amount.costUsd,
+        costUsd: updateCost(this.usage.costUsd, amount.costUsd, reserved.costUsd),
       };
       this.usage = succeeded && !exceeded ? recordSuccess(this.usage) : recordFailure(this.usage);
       this.attempts.delete(id);
@@ -157,11 +182,18 @@ export class GovernanceGate {
   /**
    * @param amount - Token and cost quantities to validate.
    */
-  private validateAmount(amount: Pick<BudgetUsage, 'tokens' | 'costUsd'>): void {
-    if (!amount || !Number.isSafeInteger(amount.tokens) || amount.tokens < 0 ||
-      !Number.isFinite(amount.costUsd) || amount.costUsd < 0) {
-      throw new Error('Usage requires nonnegative integer tokens and finite nonnegative costUsd');
+  private snapshotAmount(amount: Pick<BudgetUsage, 'tokens' | 'costUsd'>): Pick<BudgetUsage, 'tokens' | 'costUsd'> {
+    const { tokens, costUsd } = amount;
+
+    if (!Number.isSafeInteger(tokens) || tokens < 0) {
+      throw new Error('Usage requires nonnegative integer tokens');
     }
+    nanos(costUsd);
+
+    return {
+      tokens,
+      costUsd,
+    };
   }
 
   /**

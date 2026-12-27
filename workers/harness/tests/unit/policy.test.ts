@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'fs';
+import fs, { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { authorize, createPolicy, GovernancePolicy, ToolName } from '../../src/domain/governance/policy';
 import { cleanup, workspaceFixture } from './fixture';
@@ -31,6 +31,39 @@ describe('policy', () => {
       reason: 'project scope does not match the run',
     });
   });
+  it.each(['allowWrites', 'allowChecks', 'allowShell', 'allowAutoRun', 'allowPackageInstallation'])('rejects a string %s flag', field => {
+    expect(() => createPolicy(fixture.workspace, {
+      projectId: 'p',
+      [field]: 'false',
+    })).toThrow('booleans');
+  });
+  it('rejects a network share before probing the target', () => {
+    const probe = jest.spyOn(fs, 'lstatSync').mockImplementation(() => {
+      throw new Error('Unexpected filesystem access');
+    });
+
+    try {
+      expect(authorize(policy, {
+        ...request,
+        path: '\\\\host.invalid\\share\\file',
+      }).allowed).toBe(false);
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+    }
+  });
+  it.each(['read_file', 'search_code', 'find_references'] as const)('rejects %s after workspace root replacement', tool => {
+    renameSync(fixture.workspace, join(fixture.root, 'previous'));
+    const outside = join(fixture.root, 'outside');
+
+    mkdirSync(outside);
+    symlinkSync(outside, fixture.workspace, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(authorize(policy, {
+      ...request,
+      tool,
+      path: tool === 'read_file' ? request.path : undefined,
+    }).allowed).toBe(false);
+  });
   it.each(['write_file', 'shell', 'install_package', 'auto_run', 'run_check'] as const)('rejects %s in the read-only list', tool => {
     expect(() => createPolicy(fixture.workspace, {
       projectId: 'p',
@@ -48,7 +81,7 @@ describe('policy', () => {
       tool,
     })).toEqual({
       allowed: false,
-      reason: `tool ${tool} is denied by policy`,
+      reason: 'tool is denied by policy',
     });
   });
   it.each(['read_file', 'search_code', 'find_references'] as const)('allows %s by default', tool => {
@@ -97,7 +130,7 @@ describe('policy', () => {
       environment: 'production',
     })).toEqual({
       allowed: false,
-      reason: 'environment production is not enabled by policy',
+      reason: 'environment is not enabled by policy',
     });
   });
   it('checks workspace scope', () => {

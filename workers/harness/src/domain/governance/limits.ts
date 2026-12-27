@@ -26,19 +26,43 @@ export const DEFAULT_LIMITS: GovernanceLimits = {
   maxConsecutiveFailures: 3,
 };
 
+const NANOS_PER_USD = 1_000_000_000;
+
 /**
- * Ignore only floating-point roundoff when comparing dollar amounts.
+ * Convert each operand before doing arithmetic.
  *
- * @param actual - Calculated dollar amount.
- * @param maximum - Permitted dollar amount.
+ * @param usd - Nonnegative dollars at nanodollar precision.
  */
-export function costExceeds(actual: number, maximum: number): boolean {
-  return actual > maximum && actual - maximum > Number.EPSILON * Math.max(Math.abs(actual), Math.abs(maximum));
+export function nanos(usd: number): number {
+  const units = Math.round(usd * NANOS_PER_USD);
+
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isSafeInteger(units) ||
+    Math.abs(units / NANOS_PER_USD - usd) > Number.EPSILON * usd) {
+    throw new Error('Invalid cost: expected nonnegative USD at nanodollar precision');
+  }
+
+  return units;
 }
 
 /**
+ * Replace an outstanding reservation or add a new charge.
  *
+ * @param total - Current run cost including reservations.
+ * @param charge - New charge in dollars.
+ * @param reserved - Previously reserved cost to release.
  */
+export function updateCost(total: number, charge: number, reserved = 0): number {
+  const units = nanos(total) - nanos(reserved) + nanos(charge);
+  const usd = units / NANOS_PER_USD;
+
+  if (nanos(usd) !== units) {
+    throw new Error('Cost outside supported range');
+  }
+
+  return usd;
+}
+
+/** Initial usage for a new run. */
 export function createBudget(): BudgetUsage {
   return {
     iterations: 0,
@@ -75,7 +99,7 @@ export function canSpend(
       reason: 'tokens',
     };
   }
-  if (costExceeds(usage.costUsd + estimate.costUsd, limits.maxCostUsd)) {
+  if (nanos(estimate.costUsd) > nanos(limits.maxCostUsd) - nanos(usage.costUsd)) {
     return {
       allowed: false,
       reason: 'cost',
@@ -100,7 +124,7 @@ export function spend(usage: BudgetUsage, amount: Pick<BudgetUsage, 'tokens' | '
     ...usage,
     iterations: usage.iterations + 1,
     tokens: usage.tokens + Math.max(0, amount.tokens),
-    costUsd: usage.costUsd + Math.max(0, amount.costUsd),
+    costUsd: updateCost(usage.costUsd, amount.costUsd),
   };
 }
 
