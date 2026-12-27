@@ -9,7 +9,7 @@ import { decideVerdict, Review, Verdict } from '../../domain/verification/verdic
  * - issue: error message and stack trace from Hawk
  * - plan: fix plan from the planner
  * - source: repository code around the change
- * - patch: diff from the implementer
+ * - patch: diff from the implementer and the ID of this exact version
  * - explanation: implementer's description of the fix
  * - testResults: test output from the sandbox
  * - policies: repository rules, empty if there are none
@@ -21,7 +21,10 @@ export interface VerifierInput {
    */
   plan: string;
   source: string;
-  patch: string;
+  patch: {
+    id: string;
+    diff: string;
+  };
   /**
    * @todo define a type together with the implementer output
    */
@@ -84,7 +87,10 @@ const reviewSchema = yup.object({
  * @param model - model that did not write the patch
  * @param input - context prepared by the workflow
  */
-export async function verify(model: VerifierModel, input: VerifierInput): Promise<{ verdict: Verdict; review: Review }> {
+export async function verify(
+  model: VerifierModel,
+  input: VerifierInput
+): Promise<{ patchId: string; verdict: Verdict; review: Review }> {
   const output = await model.generate({
     systemPrompt: SYSTEM_PROMPT,
     context: JSON.stringify(input),
@@ -92,6 +98,7 @@ export async function verify(model: VerifierModel, input: VerifierInput): Promis
   const review = await reviewSchema.validate(output, { strict: true }) as Review;
 
   return {
+    patchId: input.patch.id,
     verdict: decideVerdict(review),
     review,
   };

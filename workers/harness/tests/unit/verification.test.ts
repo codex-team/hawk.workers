@@ -4,7 +4,10 @@ const input: VerifierInput = {
   issue: '',
   plan: '',
   source: '',
-  patch: '',
+  patch: {
+    id: 'patch-1',
+    diff: '',
+  },
   explanation: '',
   testResults: '',
   policies: '',
@@ -45,6 +48,10 @@ function verifyAnswer(criteria: Record<string, unknown>, fields: Record<string, 
 describe('Verification', () => {
   it('should approve when every criterion passes', async () => {
     expect((await verifyAnswer({})).verdict).toBe('approved');
+  });
+
+  it('should return the ID of the reviewed patch', async () => {
+    expect((await verifyAnswer({})).patchId).toBe('patch-1');
   });
 
   it('should accept text with surrounding whitespace', async () => {
