@@ -37,8 +37,10 @@ export interface VerifierInput {
 }
 
 /**
- * AI model that reviews the patch. Temporary until agents share one model interface.
+ * AI model that reviews the patch
  * - generate: sends the prompt and context to the model and returns its unvalidated answer
+ *
+ * @todo move to ports/model.ts and share with the planner after #633 and #635 are merged
  */
 export interface VerifierModel {
   generate(request: { systemPrompt: string; context: string }): Promise<unknown>;
@@ -83,6 +85,8 @@ const reviewSchema = yup.object({
 
 /**
  * Reviews a patch with one model call and decides the verdict.
+ *
+ * @todo redact and wrap untrusted input with wrapUntrusted() after #635 is merged
  *
  * @param model - model that did not write the patch
  * @param input - context prepared by the workflow

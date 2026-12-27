@@ -58,6 +58,10 @@ describe('Verification', () => {
     expect((await verifyAnswer({}, { summary: 'Summary\n' })).verdict).toBe('approved');
   });
 
+  it('should reject when only one criterion fails', async () => {
+    expect((await verifyAnswer({ C2: 'fail' })).verdict).toBe('rejected');
+  });
+
   it('should reject when a criterion fails, even if another is unclear', async () => {
     const { verdict } = await verifyAnswer({
       C1: 'unclear',
@@ -85,7 +89,12 @@ describe('Verification', () => {
     ['there is an extra criterion', { C7: 'fail' }, {} ],
     ['an extra criterion is null', { C7: null }, {} ],
     ['text is blank', {}, { summary: ' ' } ],
+    ['the model adds its own verdict', {}, { verdict: 'approved' } ],
   ])('should throw a validation error when %s', async (_case, criteria, fields) => {
     await expect(verifyAnswer(criteria, fields)).rejects.toMatchObject({ name: 'ValidationError' });
+  });
+
+  it('should throw a validation error when the answer is null', async () => {
+    await expect(verify({ generate: async () => null }, input)).rejects.toMatchObject({ name: 'ValidationError' });
   });
 });
