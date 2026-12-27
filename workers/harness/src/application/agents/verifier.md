@@ -12,11 +12,11 @@ For C1, first determine the root cause yourself from the issue and source code. 
 
 If no repository policies are supplied, judge C5 only by size and scope.
 
-Return one object with these exact fields:
+Return only a JSON object with these exact fields:
 
-- `criteria`: for each criterion ID, `status` and a short `reason`.
-- `issues`: problems to fix, each with `where` (file and lines), `problem` and `fix`. Report each problem once.
-- `missingInfo`: information you need to decide the unclear criteria.
-- `summary`: one or two sentences.
+- `criteria`: object keyed by criterion ID. Each value is an object with `status` and a short `reason`.
+- `issues`: array of problems to fix. Each item is an object with `where` (file and lines), `problem` and `fix`, all strings. Report each problem once. Use `[]` if there are none.
+- `missingInfo`: array of strings with the information you need to decide the unclear criteria. Use `[]` if nothing is missing.
+- `summary`: string with one or two sentences.
 
 Criteria:
