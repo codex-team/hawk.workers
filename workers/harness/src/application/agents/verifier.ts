@@ -16,10 +16,19 @@ import { decideVerdict, Review, Verdict } from '../../domain/verification/verdic
  */
 export interface VerifierInput {
   issue: string;
+  /**
+   * @todo use FixPlan from planner.ts after #633 is merged
+   */
   plan: string;
   source: string;
   patch: string;
+  /**
+   * @todo define a type together with the implementer output
+   */
   explanation: string;
+  /**
+   * @todo replace the raw log with structured check results
+   */
   testResults: string;
   policies: string;
 }
@@ -39,8 +48,8 @@ const criteria = Object.entries(CRITERIA)
 
 const SYSTEM_PROMPT = `${instructions}\n${criteria}`;
 
-const text = yup.string().trim()
-  .required();
+const text = yup.string().required()
+  .matches(/\S/, 'Must contain non-whitespace characters');
 
 const criterionSchema = yup.object({
   status: yup.string().oneOf(['pass', 'fail', 'unclear'])

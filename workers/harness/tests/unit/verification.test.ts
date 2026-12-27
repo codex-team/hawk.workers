@@ -47,6 +47,10 @@ describe('Verification', () => {
     expect((await verifyAnswer({})).verdict).toBe('approved');
   });
 
+  it('should accept text with surrounding whitespace', async () => {
+    expect((await verifyAnswer({}, { summary: 'Summary\n' })).verdict).toBe('approved');
+  });
+
   it('should reject when a criterion fails, even if another is unclear', async () => {
     const { verdict } = await verifyAnswer({
       C1: 'unclear',
@@ -73,6 +77,7 @@ describe('Verification', () => {
     ['a status is unknown', { C1: 'ok' }, {} ],
     ['there is an extra criterion', { C7: 'fail' }, {} ],
     ['an extra criterion is null', { C7: null }, {} ],
+    ['text is blank', {}, { summary: ' ' } ],
   ])('should throw a validation error when %s', async (_case, criteria, fields) => {
     await expect(verifyAnswer(criteria, fields)).rejects.toMatchObject({ name: 'ValidationError' });
   });
