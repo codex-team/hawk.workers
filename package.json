@@ -17,6 +17,7 @@
         "convert": "node ./convertors/move-timestamp-out-of-payload.js",
         "lint": "eslint -c ./.eslintrc.js --ext .ts,.js --fix .",
         "test": "jest --coverage --runInBand",
+        "test:harness": "jest --config workers/harness/jest.config.js",
         "test:archiver": "jest workers/archiver",
         "test:base": "jest lib/worker",
         "test:db": "jest lib/db/",

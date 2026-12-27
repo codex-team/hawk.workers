@@ -14,14 +14,15 @@ export type ToolName =
 
 export type Environment = 'development' | 'production';
 
-export type ReadOnlyToolName = 'read_file' | 'search_code' | 'find_references' | 'run_check';
-const READ_ONLY_TOOLS: readonly ReadOnlyToolName[] = ['read_file', 'search_code', 'find_references', 'run_check'];
+export type ReadOnlyToolName = 'read_file' | 'search_code' | 'find_references';
+const READ_ONLY_TOOLS: readonly ReadOnlyToolName[] = ['read_file', 'search_code', 'find_references'];
 
 export interface GovernancePolicy {
   /** Tools available to planning and verification agents. */
   readOnlyTools: readonly ReadOnlyToolName[];
   /** Writing is an explicit opt-in, never an ambient permission. */
   allowWrites: boolean;
+  allowChecks: boolean;
   /** Shell and dependency installation remain disabled in the MVP. */
   allowShell: boolean;
   allowPackageInstallation: boolean;
@@ -48,6 +49,7 @@ export interface AuthorizationDecision {
 export const DEFAULT_POLICY: Omit<GovernancePolicy, 'workspaceRoot' | 'projectId'> = {
   readOnlyTools: [ ...READ_ONLY_TOOLS ],
   allowWrites: false,
+  allowChecks: false,
   allowShell: false,
   allowPackageInstallation: false,
   allowAutoRun: false,
@@ -79,7 +81,9 @@ export function createPolicy(
   return {
     ...DEFAULT_POLICY,
     ...overrides,
-    workspaceRoot: realpathSync(workspaceRoot),
+    readOnlyTools: [ ...(overrides.readOnlyTools ?? DEFAULT_POLICY.readOnlyTools) ],
+    allowedEnvironments: [ ...(overrides.allowedEnvironments ?? DEFAULT_POLICY.allowedEnvironments) ],
+    workspaceRoot: realpathSync.native(workspaceRoot),
   };
 }
 
@@ -89,7 +93,13 @@ export function createPolicy(
  */
 function pathIsWithinWorkspace(path: string, workspaceRoot: string): boolean {
   try {
-    const boundary = realpathSync(workspaceRoot);
+    const boundary = realpathSync.native(workspaceRoot);
+
+    // Reject parent traversal before any lexical normalization can hide a
+    // symlink followed by '..'. This applies to existing and new targets.
+    if (path.split(/[\\/]/).includes('..')) {
+      return false;
+    }
     let candidate = resolve(boundary, path);
     // For a new file, validate its nearest existing ancestor. lstat ensures
     // dangling links fail closed instead of being treated as missing files.
@@ -110,7 +120,7 @@ function pathIsWithinWorkspace(path: string, workspaceRoot: string): boolean {
         candidate = parent;
       }
     }
-    const relativePath = relative(boundary, realpathSync(candidate));
+    const relativePath = relative(boundary, realpathSync.native(candidate));
 
     return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
   } catch {
@@ -139,6 +149,13 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
     };
   }
 
+  if ((request.tool === 'read_file' || request.tool === 'write_file') &&
+    (typeof request.path !== 'string' || !request.path.trim())) {
+    return {
+      allowed: false,
+      reason: 'file operations require a nonempty path',
+    };
+  }
   if (request.path !== undefined && !pathIsWithinWorkspace(request.path, policy.workspaceRoot)) {
     return {
       allowed: false,
@@ -155,6 +172,7 @@ export function authorize(policy: GovernancePolicy, request: AuthorizationReques
   }
 
   const flags = new Map<ToolName, boolean>([
+    ['run_check', policy.allowChecks],
     ['write_file', policy.allowWrites],
     ['shell', policy.allowShell],
     ['install_package', policy.allowPackageInstallation],

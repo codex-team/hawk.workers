@@ -1,6 +1,10 @@
-import { AuditSink, GovernanceEvent } from './audit';
-import { BudgetUsage, canSpend, GovernanceLimits, recordFailure, recordSuccess, spend } from './limits';
-import { authorize, AuthorizationDecision, AuthorizationRequest, GovernancePolicy } from './policy';
+import { AuditSink } from '../ports/audit';
+import { GovernanceEvent } from '../../domain/governance/audit';
+import { BudgetUsage, canSpend, costExceeds, GovernanceLimits, recordFailure, recordSuccess, spend } from '../../domain/governance/limits';
+import { authorize, AuthorizationDecision, AuthorizationRequest, GovernancePolicy } from '../../domain/governance/policy';
+import { redactUntrustedText } from '../context/redaction';
+
+const MAX_AUDIT_TEXT_LENGTH = 512;
 
 /**
  *
@@ -50,7 +54,17 @@ export class GovernanceGate {
   public async authorize(request: AuthorizationRequest): Promise<AuthorizationDecision> {
     const decision = authorize(this.policy, request);
 
-    await this.record('authorization', decision.allowed, decision.reason, { tool: request.tool });
+    const sanitize = (text: string): string => redactUntrustedText(text).slice(0, MAX_AUDIT_TEXT_LENGTH);
+
+    await this.record('authorization', decision.allowed, decision.reason, {
+      tool: sanitize(request.tool),
+      projectId: sanitize(request.projectId),
+      environment: sanitize(request.environment),
+      ...(request.path === undefined ? {} : { path: sanitize(request.path) }),
+    });
+    if (!decision.allowed) {
+      throw new GovernanceDeniedError(decision.reason);
+    }
 
     return decision;
   }
@@ -60,7 +74,7 @@ export class GovernanceGate {
    *
    * @param reservation - Maximum token and cost usage reserved for the attempt.
    */
-  public beginAttempt(reservation: Pick<BudgetUsage, 'tokens' | 'costUsd'>): Promise<number> {
+  public async beginAttempt(reservation: Pick<BudgetUsage, 'tokens' | 'costUsd'>): Promise<number> {
     this.validateAmount(reservation);
     const amount = { ...reservation };
 
@@ -69,7 +83,13 @@ export class GovernanceGate {
 
       // Admission is serialized through the audit write. A failed write admits
       // no attempt and changes no usage.
-      await this.record('limit', decision.allowed, decision.reason || 'within limits');
+      await this.record('limit', decision.allowed, decision.reason || 'within limits', {
+        attemptId: this.nextAttemptId + 1,
+        reservedTokens: amount.tokens,
+        reservedCostUsd: amount.costUsd,
+        usedTokens: this.usage.tokens,
+        usedCostUsd: this.usage.costUsd,
+      });
       if (!decision.allowed) {
         throw new GovernanceDeniedError(`governance limit reached: ${decision.reason}`);
       }
@@ -89,7 +109,7 @@ export class GovernanceGate {
    * @param actual - Usage reported after execution, including failed calls.
    * @param succeeded - Whether execution completed successfully.
    */
-  public finishAttempt(id: number, actual: Pick<BudgetUsage, 'tokens' | 'costUsd'>, succeeded: boolean): Promise<void> {
+  public async finishAttempt(id: number, actual: Pick<BudgetUsage, 'tokens' | 'costUsd'>, succeeded: boolean): Promise<void> {
     this.validateAmount(actual);
     const amount = { ...actual };
 
@@ -99,7 +119,7 @@ export class GovernanceGate {
       if (!reserved) {
         throw new Error('Unknown or already completed attempt');
       }
-      const exceeded = amount.tokens > reserved.tokens || amount.costUsd > reserved.costUsd;
+      const exceeded = amount.tokens > reserved.tokens || costExceeds(amount.costUsd, reserved.costUsd);
 
       this.usage = {
         ...this.usage,
@@ -109,7 +129,14 @@ export class GovernanceGate {
       this.usage = succeeded && !exceeded ? recordSuccess(this.usage) : recordFailure(this.usage);
       this.attempts.delete(id);
       // Retain accounting even if persistence fails: work already happened.
-      await this.record('limit', !exceeded, exceeded ? 'reservation exceeded' : 'attempt completed');
+      await this.record('limit', !exceeded, exceeded ? 'reservation exceeded' : 'attempt completed', {
+        attemptId: id,
+        actualTokens: amount.tokens,
+        actualCostUsd: amount.costUsd,
+        reservedTokens: reserved.tokens,
+        reservedCostUsd: reserved.costUsd,
+        succeeded,
+      });
       if (exceeded) {
         throw new GovernanceDeniedError('Actual usage exceeded the attempt reservation');
       }
@@ -143,7 +170,7 @@ export class GovernanceGate {
    * @param reason - Explanation for the decision.
    * @param details - Optional metadata describing the operation.
    */
-  private async record(type: GovernanceEvent['type'], allowed: boolean, reason: string, details?: Record<string, string>): Promise<void> {
+  private async record(type: GovernanceEvent['type'], allowed: boolean, reason: string, details?: GovernanceEvent['details']): Promise<void> {
     await this.audit.append({
       type,
       runId: this.runId,

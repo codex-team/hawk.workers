@@ -27,6 +27,16 @@ export const DEFAULT_LIMITS: GovernanceLimits = {
 };
 
 /**
+ * Ignore only floating-point roundoff when comparing dollar amounts.
+ *
+ * @param actual - Calculated dollar amount.
+ * @param maximum - Permitted dollar amount.
+ */
+export function costExceeds(actual: number, maximum: number): boolean {
+  return actual > maximum && actual - maximum > Number.EPSILON * Math.max(Math.abs(actual), Math.abs(maximum));
+}
+
+/**
  *
  */
 export function createBudget(): BudgetUsage {
@@ -65,7 +75,7 @@ export function canSpend(
       reason: 'tokens',
     };
   }
-  if (usage.costUsd + estimate.costUsd > limits.maxCostUsd) {
+  if (costExceeds(usage.costUsd + estimate.costUsd, limits.maxCostUsd)) {
     return {
       allowed: false,
       reason: 'cost',
