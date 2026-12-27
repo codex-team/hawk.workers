@@ -75,19 +75,15 @@ const MAX_SOLUTIONS = 3;
 
 /* Keep short schema declarations on one line for readability. */
 /* eslint-disable newline-per-chained-call */
-const nonEmptyString = yup.string().trim().required();
-const stringList = yup.array().of(nonEmptyString).test(
-  'defined',
-  'List is required',
-  (value) => value !== undefined
-);
+const nonEmptyString = yup.string().required().matches(/\S/, 'Must contain non-whitespace characters');
+const stringList = yup.array().of(nonEmptyString).defined().nullable(false);
 
 const solutionSchema = yup.object({
   id: nonEmptyString,
   summary: nonEmptyString,
   rationale: nonEmptyString,
   risks: stringList,
-}).noUnknown(true);
+}).noUnknown(true).required();;
 
 const planSchema = yup.object({
   solutions: yup.array().of(solutionSchema).min(1).max(MAX_SOLUTIONS).required(),
