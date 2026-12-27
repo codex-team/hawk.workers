@@ -19,7 +19,7 @@ export function getEventLocation(event: DecodedGroupedEvent): string {
     return backtrace[0].file;
   }
 
-  if ('url' in addons) {
+  if (addons && 'url' in addons) {
     return addons.url as string;
   }
 

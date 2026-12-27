@@ -1,3 +1,4 @@
+import { DecodedGroupedEvent } from '@hawk.so/types';
 import templates from '../../src/providers/slack/templates';
 import EventNotifyMock from './__mocks__/event-notify';
 import SeveralEventsNotifyMock from './__mocks__/several-events-notify';
@@ -77,6 +78,51 @@ describe('SlackProvider', () => {
 
       expect(EventTpl).toHaveBeenCalledTimes(0);
       expect(SeveralEventsTpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Incomplete events', () => {
+    const render = (payload: Record<string, unknown>): string => {
+      const vars = EventNotifyMock.payload;
+      const event = {
+        ...vars.events[0].event,
+        payload,
+      } as DecodedGroupedEvent;
+
+      return JSON.stringify(templates.EventTpl({
+        ...vars,
+        events: [ {
+          ...vars.events[0],
+          event,
+        } ],
+      }));
+    };
+
+    it.each([
+      ['no backtrace', { title: 'Err' } ],
+      ['empty backtrace', {
+        title: 'Err',
+        backtrace: [],
+      } ],
+    ])('should not render empty blocks when there is %s', (_, payload) => {
+      const message = render(payload);
+
+      expect(message).toContain('Err');
+      expect(message).not.toContain('"text":""');
+      expect(message).not.toContain('``````');
+    });
+
+    it('should render unknown location when there is no file and no addons', () => {
+      expect(render({
+        title: 'Err',
+        backtrace: [ { line: 1 } ],
+      })).toContain('Unknown location');
+    });
+
+    it('should fit long title into the Slack limit of 3000 characters', () => {
+      const title = render({ title: 'x'.repeat(4000) }).match(/x+…/)?.[0];
+
+      expect(title).toHaveLength(3000);
     });
   });
 });
