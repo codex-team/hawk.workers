@@ -183,6 +183,33 @@ describe('LoopProvider', () => {
         expect(message).toContain(`/event/${eventId}/`);
         expect(message).not.toContain('/overview');
       });
+
+      it.each([
+        ['no backtrace', { title: 'Err' } ],
+        ['empty backtrace', {
+          title: 'Err',
+          backtrace: [],
+        } ],
+        ['no file in the first frame', {
+          title: 'Err',
+          backtrace: [ { line: 1 } ],
+        } ],
+      ])('should render event with %s', (_, eventPayload) => {
+        const event = {
+          ...basePayload.events[0].event,
+          payload: eventPayload,
+        } as DecodedGroupedEvent;
+        const message = templates.EventTpl({
+          ...basePayload,
+          events: [ {
+            ...basePayload.events[0],
+            event,
+          } ],
+        });
+
+        expect(message).toContain('*Неизвестное место*');
+        expect(message).not.toContain('```');
+      });
     });
 
     /**

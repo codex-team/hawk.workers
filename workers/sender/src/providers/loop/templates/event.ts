@@ -10,7 +10,7 @@ import { toMaxLen } from '../../slack/templates/utils';
 function renderBacktrace(event: GroupedEventDBScheme): string {
   let code = '';
 
-  const firstNotEmptyFrame = event.payload.backtrace.find(frame => !!frame.sourceCode);
+  const firstNotEmptyFrame = event.payload.backtrace?.find(frame => !!frame.sourceCode);
 
   if (!firstNotEmptyFrame) {
     return code;
@@ -41,18 +41,14 @@ export default function render(tplData: EventsTemplateVariables): string {
   const event = eventInfo.event;
   const repetitionId = eventInfo.repetitionId;
   const eventURL = tplData.host + '/project/' + tplData.project._id + '/event/' + event._id + '/' + (repetitionId ? repetitionId + '/overview' : '');
-  let location = 'Неизвестное место';
-
-  if (event.payload.backtrace && event.payload.backtrace.length > 0) {
-    location = event.payload.backtrace[0].file;
-  }
+  const location = event.payload.backtrace?.[0]?.file || 'Неизвестное место';
+  const code = renderBacktrace(event);
 
   return ''.concat(
     `**${event.payload.title}**`,
     '\n',
     `*${location}*\n`,
-    '```\n' + renderBacktrace(event) + '\n```',
-    '\n',
+    code && '```\n' + code + '\n```\n',
     `[Посмотреть подробности](${eventURL}) `, `| *${tplData.project.name}*`, ` | ${eventInfo.newCount} новых (${eventInfo.event.totalCount} всего)`
   );
 }

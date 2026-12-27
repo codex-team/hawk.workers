@@ -8,6 +8,8 @@ const { text } = object;
 const { button } = element;
 const { section, actions, divider, context } = block;
 
+const MAX_TITLE_LENGTH = 2999;
+
 /**
  * Renders backtrace overview
  *
@@ -16,7 +18,7 @@ const { section, actions, divider, context } = block;
 function renderBacktrace(event: GroupedEventDBScheme): string {
   let code = '';
 
-  const firstNotEmptyFrame = event.payload.backtrace.find(frame => !!frame.sourceCode);
+  const firstNotEmptyFrame = event.payload.backtrace?.find(frame => !!frame.sourceCode);
 
   if (!firstNotEmptyFrame) {
     return code;
@@ -47,17 +49,14 @@ export default function render(tplData: EventsTemplateVariables): IncomingWebhoo
   const event = eventInfo.event;
   const eventURL = getEventUrl(tplData.host, tplData.project, event, eventInfo.repetitionId);
   const location = getEventLocation(event);
+  const code = renderBacktrace(event);
 
   const blocks = [
     section(
-      text(event.payload.title, TEXT_FORMAT_PLAIN)
+      text(toMaxLen(event.payload.title, MAX_TITLE_LENGTH), TEXT_FORMAT_PLAIN)
     ),
-    context([
-      text(`${location}`),
-    ]),
-    context([
-      text(`\`\`\`${renderBacktrace(event)}\`\`\``, TEXT_FORMAT_MRKDWN),
-    ]),
+    ...(location ? [ context([ text(location) ]) ] : []),
+    ...(code ? [ context([ text(`\`\`\`${code}\`\`\``, TEXT_FORMAT_MRKDWN) ]) ] : []),
     context([
       text(`*${eventInfo.newCount} new*   ${event.totalCount} total`, TEXT_FORMAT_MRKDWN),
     ]),
