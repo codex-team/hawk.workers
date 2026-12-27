@@ -61,13 +61,13 @@ describe('Verification', () => {
   });
 
   it('should need info when a criterion is unclear', async () => {
-    expect((await verifyAnswer({ C1: 'unclear' })).verdict).toBe('needs_info');
+    expect((await verifyAnswer({ C1: 'unclear' })).verdict).toBe('needs_context');
   });
 
   it('should need info when information is missing', async () => {
     const { verdict } = await verifyAnswer({}, { missingInfo: [ 'Source of the caller' ] });
 
-    expect(verdict).toBe('needs_info');
+    expect(verdict).toBe('needs_context');
   });
 
   it.each([
