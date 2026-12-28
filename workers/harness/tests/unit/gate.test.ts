@@ -33,6 +33,42 @@ describe('gate', () => {
       details: request,
     }) ]);
   });
+  it('matches direct authorization with a non-enumerable project ID and keeps both allowlists isolated', async () => {
+    const policy = createPolicy(fixture.workspace, { projectId: 'p' });
+
+    Object.defineProperty(policy, 'projectId', {
+      enumerable: false,
+      get: () => 'p',
+    });
+    const expected = authorize(policy, request);
+
+    gate = new GovernanceGate(policy, DEFAULT_LIMITS, createBudget(), audit, 'run');
+    await expect(gate.authorize(request)).resolves.toEqual(expected);
+    (policy.readOnlyTools as string[]).length = 0;
+    (policy.allowedEnvironments as string[]).length = 0;
+    await expect(gate.authorize(request)).resolves.toEqual(expected);
+  });
+  it('reads inherited policy fields and enumerable allowlists exactly once', async () => {
+    const policy = createPolicy(fixture.workspace, { projectId: 'p' });
+    const snapshotSource = Object.create(policy);
+    const getters = Object.entries(policy).map(([field, value]) => {
+      const get = jest.fn(() => value);
+      const isList = Array.isArray(value);
+
+      Object.defineProperty(isList ? snapshotSource : policy, field, {
+        enumerable: true,
+        get,
+      });
+
+      return get;
+    });
+
+    gate = new GovernanceGate(snapshotSource, DEFAULT_LIMITS, createBudget(), audit, 'run');
+    await gate.authorize(request);
+    for (const get of getters) {
+      expect(get).toHaveBeenCalledTimes(1);
+    }
+  });
   it('keeps the original run policy when the caller enables writes later', async () => {
     const policy = createPolicy(fixture.workspace, { projectId: 'p' });
 

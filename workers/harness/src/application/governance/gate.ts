@@ -39,7 +39,13 @@ export class GovernanceGate {
     const { maxIterations, maxConsecutiveFailures, maxTokens, maxCostUsd } = limits;
 
     this.policy = {
-      ...policy,
+      projectId: policy.projectId,
+      workspaceRoot: policy.workspaceRoot,
+      allowWrites: policy.allowWrites,
+      allowChecks: policy.allowChecks,
+      allowShell: policy.allowShell,
+      allowPackageInstallation: policy.allowPackageInstallation,
+      allowAutoRun: policy.allowAutoRun,
       readOnlyTools: [ ...policy.readOnlyTools ],
       allowedEnvironments: [ ...policy.allowedEnvironments ],
     };
