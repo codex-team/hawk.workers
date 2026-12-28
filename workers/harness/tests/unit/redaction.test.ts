@@ -8,6 +8,17 @@ describe('redaction', () => {
     expect(redactUntrustedText('phone: (800) 555-0199')).toBe('phone: [REDACTED_PHONE]');
   });
   it.each([
+    ['Basic validation failed', 'Basic validation failed'],
+    ['Basic dTpw', '[REDACTED_SECRET]'],
+    ['token=Basic dTpw', 'token=[REDACTED_SECRET]'],
+    ['Basic validation failed for Basic dTpw', 'Basic validation failed for [REDACTED_SECRET]'],
+    ['basic dXNlcjpwYXNzMQ== failed', '[REDACTED_SECRET] failed'],
+    ['Authorization: Basic validation', 'Authorization: [REDACTED_SECRET]'],
+    ['Bearer synthetic', '[REDACTED_SECRET]'],
+  ])('distinguishes credentials from ordinary text in %s', (input, expected) => {
+    expect(redactUntrustedText(input)).toBe(expected);
+  });
+  it.each([
     'token=Bearer synthetic',
     'secret=-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----',
     JSON.stringify({

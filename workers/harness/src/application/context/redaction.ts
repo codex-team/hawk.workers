@@ -4,9 +4,10 @@ const SECRET_PATTERNS: RegExp[] = [
   /sk-proj-[A-Za-z0-9_-]+/g,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
   /AKIA[0-9A-Z]{16}/g,
-  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z]+ )*PRIVATE KEY-----/g,
 ];
+const BASIC_CREDENTIAL = /\bBasic\s+(?=([A-Za-z0-9+/]+={0,2}))/gi;
 const SECRET_MARKER = '[REDACTED_SECRET]';
 const FIELD_NAME = /\b(?:[a-z0-9_]+_)?(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|session(?:[_-]?(?:id|token))?|secret_access_key)\b/;
 const HEADER_NAME = /\b(?:authorization|proxy-authorization|cookie|set-cookie)\b/;
@@ -42,6 +43,19 @@ function redactTextSecrets(value: string): string {
   // Every detector sees the same input. A field can cover just the first word
   // of a longer credential, such as a Bearer value or multiline private key.
   const ranges: { start: number; end: number }[] = [];
+
+  // RFC 7617 separates the user ID and password with a colon. Only require
+  // this in free text, since authorization headers are always sensitive.
+  for (const match of value.matchAll(BASIC_CREDENTIAL)) {
+    const [prefix, encoded] = match;
+
+    if (Buffer.from(encoded, 'base64').includes(':')) {
+      ranges.push({
+        start: match.index,
+        end: match.index + prefix.length + encoded.length,
+      });
+    }
+  }
 
   for (const pattern of [...SECRET_PATTERNS, SENSITIVE_HEADER, SENSITIVE_FIELD, CREDENTIAL_URL]) {
     for (const match of value.matchAll(pattern)) {
