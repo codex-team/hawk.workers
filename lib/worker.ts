@@ -8,6 +8,12 @@ import CacheController from '../lib/cache/controller';
 import createLogger from './logger';
 import { EventContext } from '@hawk.so/types';
 
+/** Caller-supplied settings for publishing a task. */
+interface TaskPublishOptions {
+  /** Message priority for queues configured to use priorities. */
+  priority?: number;
+}
+
 /**
  * Base worker class for processing tasks
  *
@@ -54,6 +60,12 @@ export abstract class Worker {
    * To use it in workers, call this.prepareCache()
    */
   protected cache: CacheController;
+
+  /**
+   * Settings of the queue this worker consumes, such as durability or priority support.
+   * The server's defaults apply when omitted
+   */
+  protected readonly queueOptions?: amqp.Options.AssertQueue;
 
   /**
    * Prometheus metrics
@@ -186,14 +198,16 @@ export abstract class Worker {
   /**
    * Adds task to other worker
    *
-   * @param {string} worker - worker's name'
+   * @param {string} worker - worker's name
    * @param {object} payload - payload object
+   * @param {TaskPublishOptions} options - message settings, e.g. priority
    */
   // eslint-disable-next-line @typescript-eslint/ban-types
-  public async addTask(worker: string, payload: object): Promise<boolean> {
+  public async addTask(worker: string, payload: object, options?: TaskPublishOptions): Promise<boolean> {
     return this.channelWithRegistry.sendToQueue(
       worker,
-      Buffer.from(JSON.stringify(payload))
+      Buffer.from(JSON.stringify(payload)),
+      options
     );
   }
 
@@ -261,9 +275,9 @@ export abstract class Worker {
     this.channelWithRegistry = await this.registryConnection.createChannel();
 
     /**
-     * Assert queue exists
+     * Declare the queue to consume
      */
-    await this.channelWithRegistry.assertQueue(this.type);
+    await this.channelWithRegistry.assertQueue(this.type, this.queueOptions);
 
     this.channelWithRegistry.on('error', errorHandler);
 

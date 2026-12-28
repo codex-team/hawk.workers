@@ -116,8 +116,11 @@ describe('GrouperWorker', () => {
   let projectsCollection: Collection;
   let redisClient: RedisClientType;
   let worker: GrouperWorker;
+  const publishScore = jest.fn<Promise<boolean>, Parameters<GrouperWorker['addTask']>>();
+
   beforeAll(async () => {
     worker = new GrouperWorker();
+    worker['addTask'] = publishScore;
 
     await worker.start();
     connection = await MongoClient.connect(process.env.MONGO_EVENTS_DATABASE_URI, {
@@ -154,6 +157,7 @@ describe('GrouperWorker', () => {
    * Clears worker cache and mongodb before each test
    */
   beforeEach(async () => {
+    publishScore.mockReset().mockResolvedValue(true);
     worker.clearCache();
     await eventsCollection.deleteMany({});
     await dailyEventsCollection.deleteMany({});
@@ -174,6 +178,19 @@ describe('GrouperWorker', () => {
       expect(await eventsCollection.find().count()).toBe(1);
     });
 
+    test('should queue a score request for a new event', async () => {
+      await worker.handle(generateTask());
+
+      const [event] = await eventsCollection.find().toArray();
+
+      expect(publishScore).toHaveBeenCalledWith('cron-tasks/impact-scoring', {
+        type: 'score-event',
+        projectId: projectIdMock,
+        eventId: event._id.toHexString(),
+        runAt: 0,
+      }, { priority: 2 });
+    });
+
     test('Should trim event title to the maximum length before saving', async () => {
       const longTitle = 'A'.repeat(5000);
 
@@ -188,13 +205,12 @@ describe('GrouperWorker', () => {
       expect(savedEvent.payload.title.endsWith('…')).toBe(true);
     });
 
-    test('Should increment total events count on each processing', async () => {
-      await worker.handle(generateTask());
-      await worker.handle(generateTask());
+    test('should not queue a score request for a repetition', async () => {
       await worker.handle(generateTask());
       await worker.handle(generateTask());
 
-      expect((await eventsCollection.findOne({})).totalCount).toBe(4);
+      expect((await eventsCollection.findOne({})).totalCount).toBe(2);
+      expect(publishScore.mock.calls.filter(([ workerName ]) => workerName === 'cron-tasks/impact-scoring')).toHaveLength(1);
     });
 
     test('Should not increment total usersAffected count if it is event from first user', async () => {
@@ -827,7 +843,7 @@ describe('GrouperWorker', () => {
         await worker.handle(secondTask);
 
         // Verify that addTask was called only once (for the first occurrence)
-        expect(mockAddTask).toHaveBeenCalledTimes(1);
+        expect(mockAddTask.mock.calls.filter(([ workerName ]) => workerName === 'notifier')).toHaveLength(1);
 
         mockAddTask.mockRestore();
       });
@@ -848,7 +864,7 @@ describe('GrouperWorker', () => {
         await worker.handle(secondTask);
 
         // Verify that addTask was called twice (for both occurrences)
-        expect(mockAddTask).toHaveBeenCalledTimes(2);
+        expect(mockAddTask.mock.calls.filter(([ workerName ]) => workerName === 'notifier')).toHaveLength(2);
 
         mockAddTask.mockRestore();
       });
@@ -864,7 +880,7 @@ describe('GrouperWorker', () => {
         await worker.handle(task);
 
         // Verify that addTask was called for the first occurrence
-        expect(mockAddTask).toHaveBeenCalledTimes(1);
+        expect(mockAddTask.mock.calls.filter(([ workerName ]) => workerName === 'notifier')).toHaveLength(1);
         expect(mockAddTask).toHaveBeenCalledWith('notifier', {
           projectId: task.projectId,
           event: {
