@@ -18,16 +18,14 @@ export interface FixSolution {
 export interface FixPlan {
   solutions: FixSolution[];
   recommendedSolutionId: string;
-  recommendationReason: string;
   evidenceIds: string[];
+
   implementation: {
-    solutionId: string;
     targetFiles: string[];
     steps: string[];
     suggestedChecks: string[];
     acceptanceCriteria: string[];
   };
-  uncertainties: string[];
 }
 
 export interface PlannerInput {
@@ -83,21 +81,18 @@ const solutionSchema = yup.object({
   summary: nonEmptyString,
   rationale: nonEmptyString,
   risks: stringList,
-}).noUnknown(true).required();;
+}).noUnknown(true).required();
 
 const planSchema = yup.object({
   solutions: yup.array().of(solutionSchema).min(1).max(MAX_SOLUTIONS).required(),
   recommendedSolutionId: nonEmptyString,
-  recommendationReason: nonEmptyString,
   evidenceIds: yup.array().of(nonEmptyString).min(1).required(),
   implementation: yup.object({
-    solutionId: nonEmptyString,
     targetFiles: yup.array().of(nonEmptyString).min(1).required(),
     steps: yup.array().of(nonEmptyString).min(1).required(),
     suggestedChecks: stringList,
     acceptanceCriteria: yup.array().of(nonEmptyString).min(1).required(),
   }).noUnknown(true).required(),
-  uncertainties: stringList,
 }).noUnknown(true);
 
 const readyOutputSchema = yup.object({
@@ -163,10 +158,6 @@ async function validateOutput(value: unknown, input: PlannerInput): Promise<Plan
     throw new Error('Recommended solution does not exist in the proposed solutions');
   }
 
-  if (output.plan.implementation.solutionId !== output.plan.recommendedSolutionId) {
-    throw new Error('Implementation must describe the recommended solution');
-  }
-
   const evidenceIds = new Set(input.evidence.map((evidence) => evidence.id));
   const unknownEvidenceId = output.plan.evidenceIds.find((id) => !evidenceIds.has(id));
 
@@ -198,6 +189,7 @@ export class Planner {
       systemPrompt: PLANNER_SYSTEM_PROMPT,
       context: JSON.stringify(input),
     });
+
     return validateOutput(modelOutput, input);
   }
 }
