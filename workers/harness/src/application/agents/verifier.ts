@@ -95,6 +95,7 @@ export async function verify(
   model: VerifierModel,
   input: VerifierInput
 ): Promise<{ patchId: string; verdict: Verdict; review: Review }> {
+  const patchId = input.patch.id;
   const output = await model.generate({
     systemPrompt: SYSTEM_PROMPT,
     context: JSON.stringify(input),
@@ -102,7 +103,7 @@ export async function verify(
   const review = await reviewSchema.validate(output, { strict: true }) as Review;
 
   return {
-    patchId: input.patch.id,
+    patchId,
     verdict: decideVerdict(review),
     review,
   };

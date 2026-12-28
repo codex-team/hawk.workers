@@ -22,9 +22,9 @@ export type Verdict = 'approved' | 'rejected' | 'needs_context';
 
 /**
  * Turns the model's review into a verdict:
- * - rejected: any criterion failed
+ * - rejected: any criterion failed, or only issues to fix remain
  * - needs_context: nothing failed, but a criterion is unclear or information is missing
- * - approved: every criterion passed and no information is missing
+ * - approved: every criterion passed, no information is missing and there are no issues
  *
  * @param review - validated model review
  */
@@ -35,5 +35,9 @@ export function decideVerdict(review: Review): Verdict {
     return 'rejected';
   }
 
-  return statuses.includes('unclear') || review.missingInfo.length > 0 ? 'needs_context' : 'approved';
+  if (statuses.includes('unclear') || review.missingInfo.length > 0) {
+    return 'needs_context';
+  }
+
+  return review.issues.length > 0 ? 'rejected' : 'approved';
 }

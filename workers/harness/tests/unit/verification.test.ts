@@ -13,6 +13,12 @@ const input: VerifierInput = {
   policies: '',
 };
 
+const issues = [ {
+  where: 'src/user.ts:10-14',
+  problem: 'The error is swallowed by an empty catch',
+  fix: 'Handle the missing user',
+} ];
+
 /**
  * Verifies a fake model answer. By default, every criterion passes
  *
@@ -69,6 +75,31 @@ describe('Verification', () => {
     });
 
     expect(verdict).toBe('rejected');
+  });
+
+  it('should reject when every criterion passes but there are issues', async () => {
+    expect((await verifyAnswer({}, { issues })).verdict).toBe('rejected');
+  });
+
+  it('should reject and return the full review, even if information is missing', async () => {
+    const missingInfo = [ 'Source of the caller' ];
+    const { verdict, review } = await verifyAnswer({ C2: 'fail' }, {
+      issues,
+      missingInfo,
+    });
+
+    expect(verdict).toBe('rejected');
+    expect(review).toMatchObject({
+      criteria: {
+        C2: {
+          status: 'fail',
+          reason: 'Reason',
+        },
+      },
+      issues,
+      missingInfo,
+      summary: 'Summary',
+    });
   });
 
   it('should need info when a criterion is unclear', async () => {
