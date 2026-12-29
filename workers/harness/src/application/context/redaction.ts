@@ -32,7 +32,8 @@ const MIN_PHONE_DIGITS = 7;
 const MAX_PHONE_DIGITS = 15;
 // Numeric evidence is ambiguous. Redact phone numbers only in named fields,
 // including JSON keys, rather than treating every long number as a phone.
-const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telephone)\b["']?\s*[:=]\s*["']?)(\+?\(?\d[\d ().-]*\d)/gi;
+// A period separates digits only when it touches both of them.
+const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telephone)\b["']?\s*[:=]\s*["']?)(\+?\(?\d(?:[ ()-]*\d|\.\d)+)/gi;
 
 /**
  * Redacts credentials in unstructured text.

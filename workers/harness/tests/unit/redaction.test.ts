@@ -8,6 +8,14 @@ describe('redaction', () => {
     expect(redactUntrustedText('phone: (800) 555-0199')).toBe('phone: [REDACTED_PHONE]');
   });
   it.each([
+    ['phone=8005550199. 2026-12-27', 'phone=[REDACTED_PHONE]. 2026-12-27'],
+    ['phone=8005550199. 403', 'phone=[REDACTED_PHONE]. 403'],
+    ['phone=800.555.0199. 403', 'phone=[REDACTED_PHONE]. 403'],
+    ['phone=8005550199 .403', 'phone=[REDACTED_PHONE] .403'],
+  ])('treats a dot as a phone separator only between digits in %s', (input, expected) => {
+    expect(redactUntrustedText(input)).toBe(expected);
+  });
+  it.each([
     ['Basic validation failed', 'Basic validation failed'],
     ['Basic dTpw', '[REDACTED_SECRET]'],
     ['token=Basic dTpw', 'token=[REDACTED_SECRET]'],
