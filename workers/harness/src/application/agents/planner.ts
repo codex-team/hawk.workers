@@ -21,10 +21,15 @@ export interface FixPlan {
   evidenceIds: string[];
 
   implementation: {
-    targetFiles: string[];
-    steps: string[];
-    suggestedChecks: string[];
-    acceptanceCriteria: string[];
+    changes: {
+      file: string;
+      steps: string[];
+    }[];
+
+    checks: {
+      description: string;
+      expectedResult: string;
+    }[];
   };
 }
 
@@ -73,6 +78,7 @@ const MAX_SOLUTIONS = 3;
 
 /* Keep short schema declarations on one line for readability. */
 /* eslint-disable newline-per-chained-call */
+
 const nonEmptyString = yup.string().required().matches(/\S/, 'Must contain non-whitespace characters');
 const stringList = yup.array().of(nonEmptyString).defined().nullable(false);
 
@@ -83,15 +89,23 @@ const solutionSchema = yup.object({
   risks: stringList,
 }).noUnknown(true).required();
 
+const changeSchema = yup.object({
+  file: nonEmptyString,
+  steps: yup.array().of(nonEmptyString).min(1).required(),
+}).noUnknown(true).required();
+
+const checkSchema = yup.object({
+  description: nonEmptyString,
+  expectedResult: nonEmptyString,
+}).noUnknown(true).required();
+
 const planSchema = yup.object({
   solutions: yup.array().of(solutionSchema).min(1).max(MAX_SOLUTIONS).required(),
   recommendedSolutionId: nonEmptyString,
   evidenceIds: yup.array().of(nonEmptyString).min(1).required(),
   implementation: yup.object({
-    targetFiles: yup.array().of(nonEmptyString).min(1).required(),
-    steps: yup.array().of(nonEmptyString).min(1).required(),
-    suggestedChecks: stringList,
-    acceptanceCriteria: yup.array().of(nonEmptyString).min(1).required(),
+    changes: yup.array().of(changeSchema).min(1).required(),
+    checks: yup.array().of(checkSchema).min(1).required(),
   }).noUnknown(true).required(),
 }).noUnknown(true);
 
@@ -109,6 +123,7 @@ const blockedOutputSchema = yup.object({
   status: yup.string().oneOf([ 'blocked' ]).required(),
   reason: nonEmptyString,
 }).noUnknown(true);
+
 /* eslint-enable newline-per-chained-call */
 
 export const PLANNER_SYSTEM_PROMPT = readFileSync(join(__dirname, 'planner.md'), 'utf8').trim();
@@ -120,7 +135,11 @@ export const PLANNER_SYSTEM_PROMPT = readFileSync(join(__dirname, 'planner.md'),
  */
 function outputSchema(value: unknown): yup.Schema<unknown> {
   if (typeof value !== 'object' || value === null) {
-    return yup.mixed().test('planner-output', 'Planner output must be an object', () => false);
+    return yup.mixed().test(
+      'planner-output',
+      'Planner output must be an object',
+      () => false
+    );
   }
 
   switch ((value as { status?: unknown }).status) {
@@ -128,7 +147,11 @@ function outputSchema(value: unknown): yup.Schema<unknown> {
     case 'needs_context': return needsContextOutputSchema;
     case 'blocked': return blockedOutputSchema;
     default:
-      return yup.mixed().test('planner-status', 'Planner output has an unsupported status', () => false);
+      return yup.mixed().test(
+        'planner-status',
+        'Planner output has an unsupported status',
+        () => false
+      );
   }
 }
 
