@@ -1,3 +1,10 @@
+# Agents
+
+Define each role's task, instructions and expected result.
+The planner proposes a fix and outlines the implementation steps.
+The [workflow](../workflows/) chooses the next stage.
+Before opening a pull request, the workflow always runs the verifier on a separate model. The planner cannot skip this step.
+
 ## Planner
 
 The planner produces a fix plan from the issue, repository revision, diagnosis, evidence, and optional reviewer feedback.
