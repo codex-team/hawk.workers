@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as yup from 'yup';
-
+import { Model, ModelResponse } from '../ports/model'
 export interface PlanningEvidence {
   id: string;
   source: string;
@@ -65,15 +65,6 @@ export interface PlannerModelRequest {
   systemPrompt: string;
   context: string;
 }
-
-/**
- * Temporary model port until the shared model port is agreed on.
- * Implementations parse the provider response and return the structured value.
- */
-export interface PlannerModel {
-  generate(request: PlannerModelRequest): Promise<unknown>;
-}
-
 const MAX_SOLUTIONS = 3;
 
 /* Keep short schema declarations on one line for readability. */
@@ -193,26 +184,23 @@ async function validateOutput(value: unknown, input: PlannerInput): Promise<Plan
 
 /** Produces one fix-planning result from context prepared by the workflow. */
 export class Planner {
-  private readonly model: PlannerModel;
-
-  /**
-   * @param model - provider-independent model dependency
-   */
-  constructor(model: PlannerModel) {
-    this.model = model;
-  }
+  constructor(private readonly model: Model) {}
 
   /**
    * Calls the model once and validates its planning result.
    *
    * @param input - context prepared by earlier fix-planning stages
    */
-  public async plan(input: PlannerInput): Promise<PlannerOutput> {
-    const modelOutput = await this.model.generate({
+  public async plan(input: PlannerInput, maxTokens: number): Promise<ModelResponse<PlannerOutput>> {
+    const response = await this.model.generate({
       systemPrompt: PLANNER_SYSTEM_PROMPT,
       context: JSON.stringify(input),
+      maxTokens,
     });
 
-    return validateOutput(modelOutput, input);
+    return {
+      ...response,
+      output: await validateOutput(response.output, input),
+    };
   }
 }
