@@ -3,7 +3,7 @@ import { createHarness, Harness } from '../../src/application/orchestrator';
 import { RunView } from '../../src/application/progress';
 import { fixPlanning } from '../../src/application/workflows/fix-planning/workflow';
 import { loadPlan } from '../../src/application/workflows/fix-implementation/load-plan';
-import { action, complete, event, handler } from '../../src/application/workflows/shared';
+import { action, complete, event, handler, solutionOf } from '../../src/application/workflows/shared';
 import { WorkflowDefinition } from '../../src/application/workflows/registry';
 import { InMemoryRunStore } from '../../src/infrastructure/persistence/in-memory/run-store';
 
@@ -217,6 +217,43 @@ it('T6 accepts one matching plan in a second workflow and rejects stale, foreign
   }
 });
 
+it('T6 allows only the recommended solution even when it comes second', async () => {
+  const plan = globalThis.structuredClone(samplePlan);
+
+  plan.solutions.unshift({
+    ...plan.solutions[0],
+    id: 'alternative',
+  });
+  const { harness, taskId, view } = await start(makeDemo({
+    plans: [ {
+      status: 'ready',
+      plan,
+    } ],
+  }));
+
+  expect(view.outcome).toBe('plan_ready');
+  for (const solution of ['guard', 'alternative']) {
+    const choice = selection(taskId, view.last.refs[0]);
+    const { runId } = await harness.submit({
+      ...choice,
+      key: solution,
+      workflow: 'select',
+      input: {
+        ...choice.input,
+        data: { solution },
+      },
+    });
+
+    await harness.runUntilIdle(runId);
+    expect(await harness.getRunView(runId)).toMatchObject({
+      outcome: solution === 'guard' ? 'selection_valid' : 'invalid_result',
+      modelCalls: 0,
+      toolCalls: 0,
+      usage: { costUsd: 0 },
+    });
+  }
+});
+
 it('T6 rejects a plan from an unrelated workflow or interrupted producer', async () => {
   const other = {
     ...select,
@@ -330,22 +367,101 @@ it('T5 treats a missing price as unknown usage instead of charging zero', async 
     reserved: { costUsd: 1 },
   });
 });
-it.each(['evidence', 'steps'])('T2 T6 rejects a sparse list of %s', async field => {
-  const plan = globalThis.structuredClone(samplePlan);
 
-  if (field === 'steps') {
-    plan.implementation.steps = new Array(1);
-  } else {
-    plan.evidenceIds = new Array(1);
-  }
-  const { view } = await start(makeDemo({
+const expectInvalidPlan = async (plan: unknown): Promise<void> => {
+  const { view, store, runId } = await start(makeDemo({
     plans: [ {
       status: 'ready',
       plan,
     } ],
   }));
 
-  expect(view.outcome).toBe('invalid_result');
+  expect(view).toMatchObject({
+    outcome: 'invalid_result',
+    modelCalls: 1,
+    pendingCalls: 0,
+    usage: {
+      tokens: 532,
+      costUsd: 0.65,
+    },
+  });
+  expect((await store.read(runId)).artifacts.some(item => item.kind === 'plan')).toBe(false);
+};
+
+it.each(['evidenceIds', 'changes', 'steps', 'checks'])('T2 T6 rejects a sparse list of %s', async field => {
+  const plan = globalThis.structuredClone(samplePlan);
+  const { changes, checks } = plan.implementation;
+  const lists = {
+    evidenceIds: plan.evidenceIds,
+    changes,
+    steps: changes[0].steps,
+    checks,
+  };
+
+  lists[field].length += 1;
+  if (field !== 'evidenceIds') {
+    expect(solutionOf(plan)).toBeUndefined();
+  }
+  await expectInvalidPlan(plan);
+});
+
+it('T2 rejects a recommendation outside the proposed solutions', async () => {
+  await expectInvalidPlan({
+    ...samplePlan,
+    recommendedSolutionId: 'unknown',
+  });
+});
+
+it('T2 rejects the old flat implementation format', async () => {
+  await expectInvalidPlan({
+    ...samplePlan,
+    implementation: {
+      solutionId: 'guard',
+      steps: [ 'old step' ],
+    },
+  });
+});
+
+const { changes: validChanges, checks: validChecks } = samplePlan.implementation;
+
+it.each([
+  ['missing changes', undefined, validChecks],
+  ['missing checks', validChanges, undefined],
+  ['empty changes', [], validChecks],
+  ['empty checks', validChanges, [] ],
+  ['null change', [ null ], validChecks],
+  ['null check', validChanges, [ null ] ],
+  ['blank second file', [validChanges[0], {
+    ...validChanges[1],
+    file: ' ',
+  } ], validChecks],
+  ['empty steps', [ {
+    ...validChanges[0],
+    steps: [],
+  } ], validChecks],
+  ['blank step', [ {
+    ...validChanges[0],
+    steps: ['ok', ' '],
+  } ], validChecks],
+  ['invalid description', validChanges, [ {
+    ...validChecks[0],
+    description: 1,
+  } ] ],
+  ['blank second result', validChanges, [validChecks[0], {
+    ...validChecks[0],
+    expectedResult: ' ',
+  } ] ],
+])('T2 T6 rejects a plan with %s', async (_, changes, checks) => {
+  const plan = {
+    ...samplePlan,
+    implementation: {
+      changes,
+      checks,
+    },
+  };
+
+  expect(solutionOf(plan)).toBeUndefined();
+  await expectInvalidPlan(plan);
 });
 
 it('T2 keeps the planner blocker private and available in history', async () => {

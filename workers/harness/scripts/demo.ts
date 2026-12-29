@@ -47,12 +47,13 @@ const main = async (): Promise<void> => {
     const [ planId ] = view.last.refs;
     const plan = (await store.read(runId)).artifacts.find(item => item.id === planId)?.data;
     const implementation = object(plan) && plan.implementation;
-    const steps = object(implementation) && implementation.steps;
+    const changes = object(implementation) && implementation.changes;
+    const first = Array.isArray(changes) && changes[0];
 
-    if (!Array.isArray(steps) || !text(steps[0])) {
+    if (!object(first) || !text(first.file) || !Array.isArray(first.steps) || !text(first.steps[0])) {
       throw new Error('Missing saved plan');
     }
-    console.log('Plan', planId, steps[0]);
+    console.log('Plan', planId, first.file, first.steps[0]);
     if (flags.includes('--implement')) {
       const second = await harness.submit(selection(view.taskId, planId));
 

@@ -23,16 +23,23 @@ export const samplePlan = {
     risks: [],
   } ],
   recommendedSolutionId: 'guard',
-  recommendationReason: 'Preserve the rest of the message',
   evidenceIds: [ 'source' ],
   implementation: {
-    solutionId: 'guard',
-    targetFiles: ['slack/templates/event.ts', 'loop/templates/event.ts'],
-    steps: [ 'Check backtrace before calling find in Slack and Loop' ],
-    suggestedChecks: [ 'render-without-stack' ],
-    acceptanceCriteria: [ 'Render the message without a code block' ],
+    changes: [
+      {
+        file: 'slack/templates/event.ts',
+        steps: [ 'Check backtrace before calling find in the Slack template' ],
+      },
+      {
+        file: 'loop/templates/event.ts',
+        steps: [ 'Check backtrace before calling find in the Loop template' ],
+      },
+    ],
+    checks: [ {
+      description: 'Render an event without a backtrace in Slack and Loop',
+      expectedResult: 'Both messages render without a code block',
+    } ],
   },
-  uncertainties: [ 'Other providers have not been checked' ],
 };
 export const ready: PlanReply = {
   status: 'ready',

@@ -65,14 +65,32 @@ export const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 export const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 
+const nonEmptyList = (value: unknown, valid: (item: unknown) => boolean): boolean => {
+  if (!Array.isArray(value) || !value.length) {
+    return false;
+  }
+  /** Unlike every(), iteration visits missing entries in sparse arrays. */
+  for (const item of value) {
+    if (!valid(item)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 export const solutionOf = (plan: unknown): string | undefined => {
   if (!object(plan) || !object(plan.implementation) || !Array.isArray(plan.solutions)) {
     return;
   }
-  const { solutionId, steps } = plan.implementation;
+  const { recommendedSolutionId } = plan;
+  const { changes, checks } = plan.implementation;
 
-  if (text(solutionId) && solutionId === plan.recommendedSolutionId &&
-    plan.solutions.some(item => item?.id === solutionId) && Array.isArray(steps) && steps.length && Array.from(steps).every(text)) {
-    return solutionId;
+  if (!text(recommendedSolutionId) || !plan.solutions.some(item => object(item) && item.id === recommendedSolutionId)) {
+    return;
+  }
+  if (nonEmptyList(changes, change => object(change) && text(change.file) && nonEmptyList(change.steps, text)) &&
+    nonEmptyList(checks, check => object(check) && text(check.description) && text(check.expectedResult))) {
+    return recommendedSolutionId;
   }
 };
