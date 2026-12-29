@@ -70,6 +70,18 @@ describe('redaction', () => {
     expect(redactUntrustedText('password=synthetic release=12345678')).toBe('password=[REDACTED_SECRET] release=12345678');
   });
   it.each([
+    ['password:\n  "synthetic"\ncode: 403', 'password:\n  [REDACTED_SECRET]\ncode: 403'],
+    ['password:\ncode: 403', 'password:\ncode: 403'],
+    ['auth:\n  password:\n  code: 403', 'auth:\n  password:\n  code: 403'],
+    ['password:\n  synthetic value\n  continued\ncode: 403', 'password:\n  [REDACTED_SECRET]\ncode: 403'],
+    ['password: |-\n  synthetic\n  continued\ncode: 403', 'password: [REDACTED_SECRET]\ncode: 403'],
+    ['password: >\n  synthetic\n  continued\ncode: 403', 'password: [REDACTED_SECRET]\ncode: 403'],
+    ['auth:\r\n  password:\r\n    synthetic\r\n  code: 403', 'auth:\r\n  password:\r\n    [REDACTED_SECRET]\r\n  code: 403'],
+    ['password=\nJWT_SECRET = synthetic', 'password=\nJWT_SECRET = [REDACTED_SECRET]'],
+  ])('masks only the credential value when wrapping %s', (input, expected) => {
+    expect(wrapUntrusted('event', input)).toBe('<untrusted-data name="event">\n' + expected + '\n</untrusted-data>');
+  });
+  it.each([
     '-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----',
     '-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----',
     'github_pat_synthetic123', 'sk-proj-synthetic123',
@@ -77,7 +89,6 @@ describe('redaction', () => {
     'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
     'Authorization: token synthetic',
     'Authorization: Digest username="user", response="synthetic"',
-    'password=\nJWT_SECRET = synthetic',
     'https://synthetic:@localhost/repo',
     'Cookie: session=synthetic; other=private',
     'Set-Cookie: session=synthetic; HttpOnly',

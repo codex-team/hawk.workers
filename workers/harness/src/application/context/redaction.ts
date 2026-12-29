@@ -1,3 +1,5 @@
+import { isScalar, parseAllDocuments, visit } from 'yaml';
+
 const SECRET_PATTERNS: RegExp[] = [
   /gh[pousr]_[A-Za-z0-9_]{20,}/g,
   /github_pat_[A-Za-z0-9_]+/g,
@@ -11,7 +13,9 @@ const BASIC_CREDENTIAL = /\bBasic\s+(?=([A-Za-z0-9+/]+={0,2}))/gi;
 const SECRET_MARKER = '[REDACTED_SECRET]';
 const FIELD_NAME = /\b(?:[a-z0-9_]+_)?(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|session(?:[_-]?(?:id|token))?|secret_access_key)\b/;
 const HEADER_NAME = /\b(?:authorization|proxy-authorization|cookie|set-cookie)\b/;
-const SENSITIVE_KEY = new RegExp('(?:' + FIELD_NAME.source + '|' + HEADER_NAME.source + ')$', 'i');
+const SENSITIVE_NAME = '(?:' + FIELD_NAME.source + '|' + HEADER_NAME.source + ')';
+const SENSITIVE_KEY = new RegExp(SENSITIVE_NAME + '$', 'i');
+const YAML_FIELD = new RegExp(SENSITIVE_NAME + /["']?[ \t]*:/.source, 'i');
 const QUOTED_VALUE = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'/;
 
 /**
@@ -36,6 +40,49 @@ const MAX_PHONE_DIGITS = 15;
 const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telephone)\b["']?\s*[:=]\s*["']?)(\+?\(?\d(?:[ ()-]*\d|\.\d)+)/gi;
 
 /**
+ * Collect YAML scalar offsets without resolving aliases or rewriting the document.
+ *
+ * @param text - Untrusted text that may contain indented YAML values.
+ */
+function yamlSecretRanges(text: string): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+
+  if (!/\n[ \t]/.test(text) || !YAML_FIELD.test(text)) {
+    return ranges;
+  }
+  const documents = parseAllDocuments(text, {
+    schema: 'failsafe',
+    prettyErrors: false,
+    logLevel: 'silent',
+  });
+
+  for (const document of documents) {
+    visit(document, {
+      Pair(_, { key, value }) {
+        if (!isScalar(key) || !SENSITIVE_KEY.test(String(key.value).trim()) || !isScalar(value) || !value.range) {
+          return;
+        }
+        const [start, valueEnd] = value.range;
+        let end = valueEnd;
+
+        // Block scalar ranges include the line break before the next key.
+        while (end > start && (text[end - 1] === '\n' || text[end - 1] === '\r')) {
+          end--;
+        }
+        if (end > start) {
+          ranges.push({
+            start,
+            end,
+          });
+        }
+      },
+    });
+  }
+
+  return ranges;
+}
+
+/**
  * Redacts credentials in unstructured text.
  *
  * @param value - Untrusted text that may contain credentials.
@@ -43,7 +90,7 @@ const PHONE_FIELD_PATTERN = /(\b(?:phone|phoneNumber|phone_number|mobile|telepho
 function redactTextSecrets(value: string): string {
   // Every detector sees the same input. A field can cover just the first word
   // of a longer credential, such as a Bearer value or multiline private key.
-  const ranges: { start: number; end: number }[] = [];
+  const ranges = yamlSecretRanges(value);
 
   // RFC 7617 separates the user ID and password with a colon. Only require
   // this in free text, since authorization headers are always sensitive.
