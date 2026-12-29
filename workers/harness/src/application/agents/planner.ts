@@ -1,7 +1,11 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as yup from 'yup';
-import { Model, ModelResponse } from '../ports/model'
+import { Model, ModelResponse, ModelUsage } from '../ports/model'
+import { posix, win32 } from 'path';
+
+
+
 export interface PlanningEvidence {
   id: string;
   source: string;
@@ -80,8 +84,24 @@ const solutionSchema = yup.object({
   risks: stringList,
 }).noUnknown(true).required();
 
+const repositoryPath = nonEmptyString.test(
+  'repository-relative-path',
+  'File must be a repository-relative path',
+  (value) => {
+    if (!value || win32.isAbsolute(value) || /^[a-z]:/i.test(value)) {
+      return false;
+    }
+
+    const normalized = posix.normalize(value.replace(/\\/g, '/'));
+
+    return normalized !== '.'
+      && normalized !== '..'
+      && !normalized.startsWith('../');
+  }
+);
+
 const changeSchema = yup.object({
-  file: nonEmptyString,
+  file: repositoryPath,
   steps: yup.array().of(nonEmptyString).min(1).required(),
 }).noUnknown(true).required();
 
@@ -152,7 +172,7 @@ function outputSchema(value: unknown): yup.Schema<unknown> {
  * @param value - untrusted model output
  * @param input - context supplied to the model
  */
-async function validateOutput(value: unknown, input: PlannerInput): Promise<PlannerOutput> {
+async function validateOutput(value: unknown, evidenceIds: ReadonlySet<string>): Promise<PlannerOutput> {
   const output = await outputSchema(value).validate(value, {
     abortEarly: false,
     strict: true,
@@ -172,7 +192,6 @@ async function validateOutput(value: unknown, input: PlannerInput): Promise<Plan
     throw new Error('Recommended solution does not exist in the proposed solutions');
   }
 
-  const evidenceIds = new Set(input.evidence.map((evidence) => evidence.id));
   const unknownEvidenceId = output.plan.evidenceIds.find((id) => !evidenceIds.has(id));
 
   if (unknownEvidenceId !== undefined) {
@@ -191,16 +210,22 @@ export class Planner {
    *
    * @param input - context prepared by earlier fix-planning stages
    */
-  public async plan(input: PlannerInput, maxTokens: number): Promise<ModelResponse<PlannerOutput>> {
+  public async plan(input: PlannerInput, maxTokens: number, reportUsage: (usage: ModelUsage) => void): Promise<ModelResponse<PlannerOutput>> {
+    const evidenceIds = new Set(input.evidence.map(evidence => evidence.id));
+
     const response = await this.model.generate({
       systemPrompt: PLANNER_SYSTEM_PROMPT,
       context: JSON.stringify(input),
       maxTokens,
     });
 
+    if (response.usage !== null) {
+      reportUsage(response.usage);
+    }
+
     return {
       ...response,
-      output: await validateOutput(response.output, input),
+      output: await validateOutput(response.output, evidenceIds),
     };
   }
 }
