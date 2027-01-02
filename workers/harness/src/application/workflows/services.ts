@@ -9,7 +9,10 @@ export interface Evidence {
 }
 
 export type Planning = { issue: string; evidence: Evidence; context?: Input };
-export type PlanReply = { status: 'ready'; plan: unknown } | { status: 'needs_context' } | { status: 'blocked'; reason?: string };
+export type PlanReply =
+  | { status: 'ready'; plan: unknown }
+  | { status: 'needs_context'; requests?: string[] }
+  | { status: 'blocked'; reason?: string };
 export type Patch = { id: string; diff: string };
 export type CheckInput = { patch: Patch; revision: string; name: string };
 export type Checks = { patchId: string; revision: string; name: string; status: 'passed' | 'failed' | 'environment_error' };

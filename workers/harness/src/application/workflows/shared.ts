@@ -65,7 +65,7 @@ export const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 export const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 
-const nonEmptyList = (value: unknown, valid: (item: unknown) => boolean): boolean => {
+export const nonEmptyList = (value: unknown, valid: (item: unknown) => boolean): boolean => {
   if (!Array.isArray(value) || !value.length) {
     return false;
   }
@@ -85,8 +85,15 @@ export const solutionOf = (plan: unknown): string | undefined => {
   }
   const { recommendedSolutionId } = plan;
   const { changes, checks } = plan.implementation;
+  const ids = new Set<string>();
 
-  if (!text(recommendedSolutionId) || !plan.solutions.some(item => object(item) && item.id === recommendedSolutionId)) {
+  for (const solution of plan.solutions) {
+    if (!object(solution) || !text(solution.id) || ids.has(solution.id)) {
+      return;
+    }
+    ids.add(solution.id);
+  }
+  if (!text(recommendedSolutionId) || !ids.has(recommendedSolutionId)) {
     return;
   }
   if (nonEmptyList(changes, change => object(change) && text(change.file) && nonEmptyList(change.steps, text)) &&

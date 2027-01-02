@@ -35,13 +35,15 @@ export class InMemoryRunStore implements RunStore {
         issue: input.id,
         runs: [],
       };
+    const validRefs = existing
+      ? Array.isArray(refs) && refs.length > 0 && new Set(refs).size === refs.length
+      : refs === undefined;
 
-    if (!key.trim() || !revision.trim() || !input.id.trim() || !workflow.trim() || !task?.project?.trim() ||
-      (existing ? !refs?.length : refs !== undefined) || new Set(refs).size !== (refs?.length ?? 0)) {
+    if (!key.trim() || !revision.trim() || !input.id.trim() || !workflow.trim() || !task?.project?.trim() || !validRefs) {
       throw new Error('Invalid submission');
     }
 
-    const selected = (refs || []).map(id => this.resolve(id, taskId, revision));
+    const selected = Array.from(refs ?? [], id => this.resolve(id, taskId, revision));
     const ticket = {
       taskId: taskId ?? 'T' + (this.tasks.size + 1),
       runId: 'R' + (this.runs.size + 1),

@@ -1,10 +1,12 @@
-import { extra, makeDemo, request, samplePlan, selection } from '../../scripts/fixtures';
+import { extra, makeDemo, ready, request, samplePlan, selection } from '../../scripts/fixtures';
 import { createHarness, Harness } from '../../src/application/orchestrator';
 import { RunView } from '../../src/application/progress';
 import { fixPlanning } from '../../src/application/workflows/fix-planning/workflow';
 import { loadPlan } from '../../src/application/workflows/fix-implementation/load-plan';
+import { fixImplementation } from '../../src/application/workflows/fix-implementation/workflow';
 import { action, complete, event, handler, solutionOf } from '../../src/application/workflows/shared';
 import { WorkflowDefinition } from '../../src/application/workflows/registry';
+import type { PlanReply } from '../../src/application/workflows/services';
 import { InMemoryRunStore } from '../../src/infrastructure/persistence/in-memory/run-store';
 
 const select: WorkflowDefinition = {
@@ -169,24 +171,108 @@ it('T3 records resume once even at the budget boundary and limits requests for c
   }
 });
 
+const firstRequest = {
+  status: 'needs_context' as const,
+  requests: ['private event sample', 'private stack trace'],
+};
+const secondRequest = {
+  status: 'needs_context' as const,
+  requests: [ 'private template source' ],
+};
+
+it.each([
+  {
+    next: ready,
+    outcome: 'plan_ready',
+    lists: [ firstRequest.requests ],
+  },
+  {
+    next: secondRequest,
+    outcome: 'context_missing',
+    lists: [firstRequest.requests, secondRequest.requests],
+  },
+])('T3 keeps context requests private across resume through $outcome', async ({ next, outcome, lists }) => {
+  const updates: RunView[] = [];
+  const demo = makeDemo({ plans: [firstRequest, next] });
+  const { harness, view, runId, store } = await start(demo, update => updates.push(update));
+  const waiting = await store.read(runId);
+
+  expect(view).toMatchObject({
+    status: 'waiting',
+    last: {
+      operation: 'plan',
+      event: 'needs_context',
+    },
+  });
+  expect(waiting.artifacts.find(item => item.kind === 'context-request')).toMatchObject({
+    id: view.last.refs[0],
+    stepId: view.last.id,
+    data: { requests: firstRequest.requests },
+  });
+  await harness.resume(runId, view.request.id, extra);
+  const final = await harness.getRunView(runId);
+
+  expect(final).toMatchObject({
+    status: 'completed',
+    outcome,
+    modelCalls: 2,
+    pendingCalls: 0,
+  });
+  await expect(harness.resume(runId, view.request.id, extra)).rejects.toThrow();
+  expect(await harness.getRunView(runId)).toEqual(final);
+  const run = await store.read(runId);
+
+  expect(run.artifacts.filter(item => item.kind === 'context-request').map(item => item.data))
+    .toEqual(lists.map(requests => ({ requests })));
+  expect(updates.some(update => update.status === 'waiting')).toBe(true);
+  const progress = JSON.stringify([view, ...updates, final]);
+
+  for (const marker of lists.flat()) {
+    expect(progress).not.toContain(marker);
+  }
+});
+
 it('T6 accepts one matching plan in a second workflow and rejects stale, foreign or mismatched selections', async () => {
   const { harness, taskId, view, store } = await start();
+  const [ planId ] = view.last.refs;
   const choice = {
-    ...selection(taskId, view.last.refs[0]),
+    ...selection(taskId, planId),
     workflow: 'select',
   };
+  const sparse = [ planId ];
+
+  sparse.length += 1;
+  for (const refs of [undefined, [], new Array<string>(1), sparse, [planId, planId] ]) {
+    await expect(harness.submit({
+      ...choice,
+      refs,
+    })).rejects.toThrow();
+  }
+  for (const [refs, error] of [ [ [ 42 ], 'Invalid artifact reference'], ['x', 'Invalid submission'] ] as const) {
+    await expect(Reflect.apply(harness.submit, harness, [ {
+      ...choice,
+      refs,
+    } ])).rejects.toThrow(error);
+  }
+  const another = {
+    ...request,
+    key: 'other',
+  };
+
+  await expect(harness.submit({
+    ...another,
+    refs: [],
+  })).rejects.toThrow();
   const second = await harness.submit(choice);
 
   expect(second).toEqual({
-    taskId,
+    taskId: 'T1',
     runId: 'R2',
   });
+  expect(await harness.submit(choice)).toEqual(second);
   await harness.runUntilIdle(second.runId);
   expect((await harness.getRunView(second.runId)).outcome).toBe('selection_valid');
-  const other = await harness.submit({
-    ...request,
-    key: 'other',
-  });
+  const other = await harness.submit(another);
 
   await expect(harness.submit({
     ...choice,
@@ -368,41 +454,130 @@ it('T5 treats a missing price as unknown usage instead of charging zero', async 
   });
 });
 
-const expectInvalidPlan = async (plan: unknown): Promise<void> => {
-  const { view, store, runId } = await start(makeDemo({
-    plans: [ {
-      status: 'ready',
-      plan,
-    } ],
-  }));
+const expectInvalidReply = async (reply: PlanReply): Promise<void> => {
+  const { view, store, runId } = await start(makeDemo({ plans: [ reply ] }));
 
   expect(view).toMatchObject({
+    status: 'failed',
     outcome: 'invalid_result',
     modelCalls: 1,
     pendingCalls: 0,
+    reserved: {
+      tokens: 0,
+      costUsd: 0,
+    },
     usage: {
       tokens: 532,
       costUsd: 0.65,
     },
   });
-  expect((await store.read(runId)).artifacts.some(item => item.kind === 'plan')).toBe(false);
+  const kinds = (await store.read(runId)).artifacts.map(item => item.kind);
+
+  expect(kinds).not.toContain('plan');
+  expect(kinds).not.toContain('context-request');
 };
 
-it.each(['evidenceIds', 'changes', 'steps', 'checks'])('T2 T6 rejects a sparse list of %s', async field => {
+it.each([
+  ['empty', [] ],
+  ['sparse', new Array<string>(1)],
+  ['blank', [ ' ' ] ],
+  ['undefined', undefined],
+])('T3 rejects an explicitly supplied %s context request list', async (_, requests) => {
+  const reply = {
+    status: 'needs_context' as const,
+    requests,
+  };
+
+  await expectInvalidReply(reply);
+});
+
+const expectInvalidPlan = (plan: unknown): Promise<void> => expectInvalidReply({
+  status: 'ready',
+  plan,
+});
+
+it.each(['evidenceIds', 'solutions', 'changes', 'steps', 'checks'])('T2 T6 rejects a sparse list of %s', async field => {
   const plan = globalThis.structuredClone(samplePlan);
   const { changes, checks } = plan.implementation;
   const lists = {
     evidenceIds: plan.evidenceIds,
+    solutions: plan.solutions,
     changes,
     steps: changes[0].steps,
     checks,
   };
 
   lists[field].length += 1;
+  await expectInvalidPlan(plan);
   if (field !== 'evidenceIds') {
     expect(solutionOf(plan)).toBeUndefined();
   }
-  await expectInvalidPlan(plan);
+});
+
+const [ guard ] = samplePlan.solutions;
+const alternative = {
+  ...guard,
+  id: 'alternative',
+};
+const ambiguousPlan = {
+  ...samplePlan,
+  solutions: [guard, {
+    ...guard,
+    summary: 'Remove the backtrace lookup',
+  } ],
+};
+
+it.each([
+  ['duplicate recommended', ambiguousPlan.solutions],
+  ['duplicate alternative', [guard, alternative, alternative] ],
+  ['blank', [guard, {
+    ...guard,
+    id: ' ',
+  } ] ],
+])('T2 rejects a plan with a %s solution ID', async (_, solutions) => {
+  await expectInvalidPlan({
+    ...samplePlan,
+    solutions,
+  });
+});
+
+it('T6 rejects an ambiguous stored plan before implementation', async () => {
+  const demo = makeDemo();
+  const producer: WorkflowDefinition = {
+    name: 'fix-planning',
+    required: [ 'plan' ],
+    steps: { plan: handler(async () => event('ready', 'plan', ambiguousPlan)) },
+    next: state => state.history.length ? complete('plan_ready') : action('plan'),
+  };
+  const harness = createHarness({
+    workflows: [producer, fixImplementation(demo.services)],
+    createGate: demo.createGate,
+  });
+  const first = await harness.submit(request);
+
+  await harness.runUntilIdle(first.runId);
+  const view = await harness.getRunView(first.runId);
+
+  expect(view).toMatchObject({
+    status: 'completed',
+    outcome: 'plan_ready',
+    last: { event: 'ready' },
+  });
+  const second = await harness.submit(selection(first.taskId, view.last.refs[0]));
+
+  await harness.runUntilIdle(second.runId);
+  expect(await harness.getRunView(second.runId)).toMatchObject({
+    status: 'failed',
+    outcome: 'invalid_result',
+    last: { operation: 'load-plan' },
+    modelCalls: 0,
+    toolCalls: 0,
+    usage: {
+      tokens: 0,
+      costUsd: 0,
+    },
+  });
+  expect(demo.seen).not.toContain('implement');
 });
 
 it('T2 rejects a recommendation outside the proposed solutions', async () => {

@@ -1,6 +1,6 @@
 import type { PlanningServices } from '../services';
 import type { StepHandler } from '../registry';
-import { context, event, handler, invalid, last, MODEL, object, solutionOf } from '../shared';
+import { context, event, handler, invalid, last, MODEL, nonEmptyList, object, solutionOf, text } from '../shared';
 import { isEvidence } from './inspect-source';
 
 export const plan = (services: PlanningServices): StepHandler => handler(async (state, _, calls) => {
@@ -28,7 +28,13 @@ export const plan = (services: PlanningServices): StepHandler => handler(async (
         return event('blocked', 'blocker', { reason: reply.reason });
       }
       if (reply.status === 'needs_context') {
-        return event(reply.status);
+        if (!('requests' in reply)) {
+          return event(reply.status);
+        }
+
+        return nonEmptyList(reply.requests, text)
+          ? event(reply.status, 'context-request', { requests: reply.requests.slice() })
+          : invalid('Invalid context requests');
       }
       if (reply.status !== 'ready' || !object(reply.plan) || !solutionOf(reply.plan)) {
         return invalid('Invalid implementation plan');
