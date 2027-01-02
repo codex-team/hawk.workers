@@ -298,7 +298,7 @@ export const createHarness = (dependencies: Dependencies): Harness => {
 
         return;
       }
-      const calls = new AttemptCalls(store, gate, owner, requires, controller.signal, () => stopping.has(runId));
+      const calls = new AttemptCalls(store, gate, owner, requires, controller.signal, () => stopping.has(runId), notify);
       const result = await execute(handler, owner, controller, calls, graceMs);
 
       await record(owner, result);

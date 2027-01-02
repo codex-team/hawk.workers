@@ -18,6 +18,7 @@ export class AttemptCalls implements Calls {
   private readonly requires: Reserve[];
   private used = false;
   private expired = false;
+  private expiredWithoutUsage = false;
   private sent = false;
   private actual?: Charge;
   private callId?: number;
@@ -31,6 +32,7 @@ export class AttemptCalls implements Calls {
    * @param requires - Mandatory path including this call.
    * @param signal - Operation lifetime.
    * @param stopping - Synchronous guard during the asynchronous stop transition.
+   * @param notify - Publish accounting changes after the operation expired.
    */
   constructor(
     private readonly store: RunStore,
@@ -38,7 +40,8 @@ export class AttemptCalls implements Calls {
     private readonly snapshot: Snapshot,
     requires: Reserve[],
     private readonly signal: globalThis.AbortSignal,
-    private readonly stopping: () => boolean = () => false
+    private readonly stopping: () => boolean = () => false,
+    private readonly notify?: (runId: string) => Promise<void>
   ) {
     this.requires = globalThis.structuredClone(requires);
   }
@@ -131,6 +134,7 @@ export class AttemptCalls implements Calls {
     }
     this.expired = true;
     if (this.sent && !this.actual) {
+      this.expiredWithoutUsage = true;
       await this.store.blockSpending(this.snapshot.runId, 'unknown_usage');
     }
     if (this.actual && !this.closing) {
@@ -182,6 +186,9 @@ export class AttemptCalls implements Calls {
   private async settle(success: boolean): Promise<void> {
     try {
       await this.store.settleOnce(this.snapshot.runId, this.callId, this.actual, this.sent);
+      if (this.expiredWithoutUsage) {
+        this.notify?.(this.snapshot.runId).catch(() => undefined);
+      }
       await this.gate.finishAttempt(this.callId, { ...this.actual }, success);
       this.closed = true;
     } catch (error) {
@@ -195,7 +202,11 @@ export class AttemptCalls implements Calls {
 
   /** Keep the gate closed if auditing cannot be confirmed. */
   private auditError(): never {
-    this.store.blockSpending(this.snapshot.runId, 'audit_error').catch(() => undefined);
+    const notify = this.expired ? this.notify : undefined;
+
+    this.store.blockSpending(this.snapshot.runId, 'audit_error')
+      .then(() => notify?.(this.snapshot.runId))
+      .catch(() => undefined);
     this.fail('step_error');
   }
 

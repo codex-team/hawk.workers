@@ -1,5 +1,6 @@
 import { createHarness } from '../../src/application/orchestrator';
 import { Gate, Report, Reserve } from '../../src/application/ports/calls';
+import type { RunView } from '../../src/application/progress';
 import type { StepHandler, WorkflowDefinition } from '../../src/application/workflows/registry';
 import { InMemoryRunStore } from '../../src/infrastructure/persistence/in-memory/run-store';
 
@@ -200,9 +201,20 @@ it('T4 stops before dispatch, while waiting and during a hung local operation', 
   expect(jest.getTimerCount()).toBe(0);
 });
 
-it.each(['late report', 'late return', 'known', 'stop'])('T4 T5 settles once and never advances after %s', async mode => {
+it.each([
+  'late report', 'late return', 'known', 'stop',
+  'stop with delayed audit failure', 'stop with known usage and delayed audit failure',
+])('T4 T5 settles once and never advances after %s', async mode => {
   jest.useFakeTimers();
   const budget = gate();
+  const store = new InMemoryRunStore();
+  const settle = jest.spyOn(store, 'settleOnce');
+  const updates: RunView[] = [];
+  const knownBeforeStop = mode === 'stop with known usage and delayed audit failure';
+  const known = mode === 'known' || knownBeforeStop;
+  const delayedAudit = mode === 'stop with delayed audit failure' || knownBeforeStop;
+  const stopping = mode === 'stop' || delayedAudit;
+  let rejectAudit: (error: Error) => void;
   let deliver: Report;
   let finish: (value: string) => void;
   const workflow = makeWorkflow(async (_, signal, calls) => calls.invoke({
@@ -210,7 +222,7 @@ it.each(['late report', 'late return', 'known', 'stop'])('T4 T5 settles once and
     execute: async (abort, report) => {
       expect(abort).toBe(signal);
       deliver = report;
-      if (mode === 'known') {
+      if (known) {
         report(charge);
       }
 
@@ -220,47 +232,99 @@ it.each(['late report', 'late return', 'known', 'stop'])('T4 T5 settles once and
     },
     check: () => success,
   }), [ amount ]);
+
+  if (delayedAudit) {
+    budget.finishAttempt.mockImplementation(() => new Promise<never>((resolve, reject) => {
+      rejectAudit = reject;
+    }));
+  }
   const harness = createHarness({
     workflows: [ workflow ],
     createGate: () => budget,
     graceMs: 10,
+    store,
+    onProgress: view => {
+      updates.push(view);
+
+      return new Promise<never>(() => undefined);
+    },
   });
   const { runId } = await harness.submit(request);
   const pending = harness.runUntilIdle(runId);
 
   await jest.advanceTimersByTimeAsync(0);
-  if (mode === 'stop') {
+  if (stopping) {
     await harness.stop(runId);
   }
   await jest.advanceTimersByTimeAsync(112);
   await pending;
   const before = await harness.getRunView(runId);
+  const count = updates.length;
+  const expired = known ? 'timeout' : 'unknown_execution';
 
-  const expired = mode === 'known' ? 'timeout' : 'unknown_execution';
-
-  expect(before.outcome).toBe(mode === 'stop' ? 'cancelled' : expired);
-  if (mode !== 'known') {
-    expect(before.spendingBlocked).toBe('unknown_usage');
+  expect(before.outcome).toBe(stopping ? 'cancelled' : expired);
+  expect(before.spendingBlocked).toBe(known ? null : 'unknown_usage');
+  expect(updates[count - 1]).toEqual(before);
+  if (!known) {
     expect(before.pendingCalls).toBe(1);
     deliver(charge);
     deliver(charge);
   }
-  if (mode !== 'late report') {
+  if (mode !== 'late report' && !delayedAudit) {
     finish('late');
   }
   await jest.advanceTimersByTimeAsync(0);
+  expect(settle).toHaveBeenCalledTimes(1);
   expect(budget.finishAttempt).toHaveBeenCalledTimes(1);
   expect(budget.finishAttempt).toHaveBeenCalledWith(1, charge, false);
-  expect(await harness.getRunView(runId)).toMatchObject({
+  const after = await harness.getRunView(runId);
+
+  expect(after).toMatchObject({
+    status: before.status,
     outcome: before.outcome,
     version: before.version,
     spendingBlocked: before.spendingBlocked,
     usage: charge,
     pendingCalls: 0,
   });
+  expect(updates.slice(count)).toEqual(known ? [] : [ after ]);
+  if (delayedAudit) {
+    const beforeFailure = updates.length;
+
+    rejectAudit(new Error('private audit failure'));
+    await jest.advanceTimersByTimeAsync(0);
+    const failed = await harness.getRunView(runId);
+
+    expect(failed).toEqual({
+      ...after,
+      spendingBlocked: 'audit_error',
+    });
+    expect(updates.slice(beforeFailure)).toEqual([ failed ]);
+  }
+  expect(JSON.stringify(updates)).not.toMatch(/secret|private audit failure/);
   expect(jest.getTimerCount()).toBe(0);
 });
-it.each([undefined, null, 'invalid', { kind: 'valid' }, { kind: 'unknown' } ])('T4 rejects malformed handler result %p and releases the run', async value => {
+
+/** Prototype properties are lost when the result is serialized. */
+class InheritedArtifacts {
+  public readonly kind = 'valid';
+  public readonly event = 'done';
+
+  /** The handler sees a valid list before copying. */
+  public get artifacts(): [] {
+    return [];
+  }
+}
+
+it.each([
+  undefined, null, 'invalid', { kind: 'valid' }, { kind: 'unknown' }, new InheritedArtifacts(), {
+    ...success,
+    artifacts: [ {
+      kind: 'uncopyable',
+      data: () => undefined,
+    } ],
+  },
+])('T4 rejects malformed handler result %p and releases the run', async value => {
   const workflow = makeWorkflow(jest.fn().mockResolvedValue(value));
   const harness = createHarness({
     workflows: [ workflow ],
@@ -274,6 +338,7 @@ it.each([undefined, null, 'invalid', { kind: 'valid' }, { kind: 'unknown' } ])('
     active: undefined,
   });
   expect(await harness.stop(runId)).toBe('failed');
+  expect(await harness.runUntilIdle(runId)).toBe('failed');
 });
 it.each([ { kind: 'complete' }, {
   kind: 'run',

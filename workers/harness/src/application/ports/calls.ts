@@ -50,20 +50,24 @@ export const NANOS = 1_000_000_000;
 export const nanos = (usd: number): number => Math.round(usd * NANOS);
 
 export const checked = (result: Acceptance): Acceptance => {
-  const valid = result?.kind === 'valid'
-    ? typeof result.event === 'string' && result.event.trim() && Array.isArray(result.artifacts) &&
-    Array.from(result.artifacts).every(item => typeof item?.kind === 'string' && item.kind.trim() && 'data' in item)
-    : ['invalid', 'permanent_error', 'transient_error'].includes(result?.kind) && typeof result.reason === 'string';
+  let copy: Acceptance;
 
-  if (valid) {
-    try {
-      /** Copy the bytes of shared views. A raw SharedArrayBuffer cannot cross this boundary. */
-      return deserialize(serialize(result));
-    } catch {
-      throw new RunFailure('invalid_result');
-    }
+  try {
+    /** Copy the bytes of shared views. A raw SharedArrayBuffer cannot cross this boundary. */
+    copy = deserialize(serialize(result));
+  } catch {
+    throw new RunFailure('invalid_result');
   }
-  throw new RunFailure('invalid_result');
+  const valid = copy?.kind === 'valid'
+    ? typeof copy.event === 'string' && copy.event.trim() && Array.isArray(copy.artifacts) &&
+    Array.from(copy.artifacts).every(item => typeof item?.kind === 'string' && item.kind.trim() && 'data' in item)
+    : ['invalid', 'permanent_error', 'transient_error'].includes(copy?.kind) && typeof copy.reason === 'string';
+
+  if (!valid) {
+    throw new RunFailure('invalid_result');
+  }
+
+  return copy;
 };
 
 export const validAmount = (value: Pick<Reserve, 'tokens' | 'costUsd'>): boolean => {
